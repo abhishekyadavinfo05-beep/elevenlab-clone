@@ -1,0 +1,6 @@
+{
+  "name": "ElevenVoice Studio",
+  "description": "AI Voice Generator, Instant Voice Cloning, Voice Design, Speech-to-Speech, and Multi-Speaker Audio Studio.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
