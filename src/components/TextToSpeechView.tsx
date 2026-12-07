@@ -91,6 +91,7 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
   onDeleteHistoryItem,
 }) => {
   const [rightTab, setRightTab] = useState<"settings" | "history">("settings");
+  const [mobileTab, setMobileTab] = useState<"write" | "settings" | "history">("write");
   const [isDictating, setIsDictating] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -172,10 +173,100 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
 
   return (
     <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+      {/* Mobile-only 3-Tab Studio Switcher */}
+      <div className="lg:hidden px-4 py-2.5 border-b border-neutral-200 bg-white shrink-0">
+        <div className="grid grid-cols-3 p-1 bg-neutral-100 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setMobileTab("write")}
+            className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              mobileTab === "write"
+                ? "bg-white text-neutral-950 shadow-xs"
+                : "text-neutral-600 hover:text-neutral-950"
+            }`}
+          >
+            Write
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileTab("settings");
+              setRightTab("settings");
+            }}
+            className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              mobileTab === "settings"
+                ? "bg-white text-neutral-950 shadow-xs"
+                : "text-neutral-600 hover:text-neutral-950"
+            }`}
+          >
+            Settings
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileTab("history");
+              setRightTab("history");
+            }}
+            className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              mobileTab === "history"
+                ? "bg-white text-neutral-950 shadow-xs"
+                : "text-neutral-600 hover:text-neutral-950"
+            }`}
+          >
+            History ({recentTtsHistory.length})
+          </button>
+        </div>
+      </div>
+
       {/* Center Primary Script Workspace */}
-      <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-white">
+      <div
+        className={`${
+          mobileTab === "write" ? "flex" : "hidden lg:flex"
+        } flex-1 flex-col min-h-0 min-w-0 bg-white`}
+      >
+        {/* Mobile Compact Voice Picker Bar */}
+        <div className="lg:hidden px-4 py-2.5 border-b border-neutral-100 bg-neutral-50/40 flex items-center justify-between gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenVoicePicker}
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+          >
+            <VoiceOrb
+              colors={selectedVoice.avatarColors}
+              size="xs"
+              isPlaying={previewingVoiceId === selectedVoice.id}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-neutral-950 truncate">
+                {selectedVoice.name}
+              </div>
+              <div className="text-[11px] text-neutral-500 truncate">
+                {selectedVoice.accent} · {selectedVoice.category}
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-neutral-500 shrink-0">
+              <span>Voice</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onPreviewVoice(selectedVoice)}
+            disabled={loadingPreviewVoiceId === selectedVoice.id}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-neutral-700 bg-white border border-neutral-200 hover:bg-neutral-50 rounded-lg shrink-0 cursor-pointer"
+            aria-label={`Preview ${selectedVoice.name}`}
+          >
+            {loadingPreviewVoiceId === selectedVoice.id ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Volume2 className="w-3.5 h-3.5" />
+            )}
+            <span>{previewingVoiceId === selectedVoice.id ? "Stop" : "Sample"}</span>
+          </button>
+        </div>
+
         {/* Sample Presets Strip */}
-        <div className="px-5 lg:px-8 pt-4 pb-3 border-b border-neutral-100 flex items-center gap-2 overflow-x-auto">
+        <div className="px-4 lg:px-8 pt-3 lg:pt-4 pb-2.5 lg:pb-3 border-b border-neutral-100 flex items-center gap-2 overflow-x-auto shrink-0">
           <span className="text-xs text-neutral-400 shrink-0 mr-1">Try a script</span>
           {SAMPLE_PROMPTS.map((preset) => (
             <button
@@ -193,32 +284,32 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
         </div>
 
         {/* Distraction-Free Text Editor */}
-        <div className="flex-1 flex flex-col px-5 lg:px-8 py-5 min-h-0">
+        <div className="flex-1 flex flex-col px-4 lg:px-8 py-4 lg:py-5 min-h-0">
           <textarea
             ref={textareaRef}
             value={text}
             onChange={(e) => onTextChange(e.target.value.slice(0, maxChars))}
             placeholder="Start typing here or paste any script in English, Hindi, Hinglish, or 29+ languages to turn it into lifelike speech..."
-            className="flex-1 w-full resize-none bg-transparent text-[16px] leading-[1.7] text-neutral-950 placeholder:text-neutral-400 focus:outline-none"
+            className="flex-1 min-h-[140px] w-full resize-none bg-transparent text-[16px] leading-[1.7] text-neutral-950 placeholder:text-neutral-400 focus:outline-none"
           />
 
           {(error || dictationError) && (
-            <div className="mt-3 px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+            <div className="mt-3 px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 shrink-0">
               {error || dictationError}
             </div>
           )}
 
           {/* Expressive Vocal Tags + Dictate Bar */}
-          <div className="pt-4 mt-2 border-t border-neutral-100 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs text-neutral-400 mr-1">Insert cue</span>
+          <div className="pt-3.5 mt-2 border-t border-neutral-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 sm:flex-wrap">
+              <span className="text-xs text-neutral-400 mr-1 shrink-0">Cue</span>
               {DEFAULT_TAGS.map((tag) => (
                 <button
                   key={tag.label}
                   type="button"
                   onClick={() => insertAtCursor(tag.label)}
                   title={tag.desc}
-                  className="px-2.5 py-1 text-xs font-mono text-neutral-600 hover:text-neutral-950 bg-neutral-50 hover:bg-neutral-100 border border-neutral-200/70 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  className="px-2.5 py-1 text-xs font-mono text-neutral-600 hover:text-neutral-950 bg-neutral-50 hover:bg-neutral-100 border border-neutral-200/70 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {tag.label}
                 </button>
@@ -226,7 +317,7 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
               <button
                 type="button"
                 onClick={toggleDictation}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   isDictating
                     ? "bg-red-600 text-white border-red-600"
                     : "bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-50"
@@ -235,7 +326,7 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
                 {isDictating ? (
                   <>
                     <Square className="w-3 h-3 fill-current" />
-                    <span>Stop dictation</span>
+                    <span>Stop</span>
                   </>
                 ) : (
                   <>
@@ -246,15 +337,15 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-4 ml-auto">
-              <span className="text-xs font-mono tabular-nums text-neutral-500">
+            <div className="flex items-center justify-between sm:justify-end gap-3 sm:gap-4 sm:ml-auto">
+              <span className="text-xs font-mono tabular-nums text-neutral-500 shrink-0">
                 {charCount.toLocaleString()} / {maxChars.toLocaleString()}
               </span>
               <button
                 type="button"
                 onClick={onGenerate}
                 disabled={isGenerating || !text.trim()}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-neutral-950 hover:bg-neutral-800 disabled:bg-neutral-300 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-neutral-950 hover:bg-neutral-800 disabled:bg-neutral-300 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 {isGenerating ? (
                   <>
@@ -271,9 +362,13 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
       </div>
 
       {/* Right ElevenLabs Settings & History Drawer */}
-      <aside className="w-full lg:w-[360px] xl:w-[384px] shrink-0 border-t lg:border-t-0 lg:border-l border-neutral-200 bg-neutral-50/40 flex flex-col min-h-0 overflow-hidden">
-        {/* Segmented Panel Tabs */}
-        <div className="px-5 pt-4 pb-3 border-b border-neutral-200/80 bg-white">
+      <aside
+        className={`${
+          mobileTab === "write" ? "hidden lg:flex" : "flex flex-1"
+        } w-full lg:w-[360px] xl:w-[384px] lg:flex-initial shrink-0 lg:border-l border-neutral-200 bg-neutral-50/40 flex-col min-h-0 overflow-hidden`}
+      >
+        {/* Desktop Segmented Panel Tabs */}
+        <div className="hidden lg:block px-5 pt-4 pb-3 border-b border-neutral-200/80 bg-white">
           <div className="grid grid-cols-2 p-1 bg-neutral-100 rounded-lg">
             <button
               type="button"

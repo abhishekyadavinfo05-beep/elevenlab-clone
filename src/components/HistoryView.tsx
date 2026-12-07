@@ -99,7 +99,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-neutral-100 rounded-lg shrink-0">
+          <div className="flex items-center gap-1 p-1 bg-neutral-100 rounded-lg overflow-x-auto max-w-full">
             {(
               [
                 { id: "all", label: "All" },
@@ -163,7 +163,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <p className="text-sm text-neutral-950 line-clamp-2 leading-relaxed">
                         {item.text}
                       </p>
-                      <div className="flex items-center gap-2 mt-1.5 text-xs text-neutral-500">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-xs text-neutral-500">
                         <VoiceOrb colors={item.voiceAvatarColors} size="xs" />
                         <span className="font-medium text-neutral-700">{item.voiceName}</span>
                         <span aria-hidden="true">·</span>

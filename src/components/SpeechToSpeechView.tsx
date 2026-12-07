@@ -198,9 +198,9 @@ export const SpeechToSpeechView: React.FC<SpeechToSpeechViewProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-white">
+    <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-y-auto lg:overflow-hidden bg-white">
       {/* Main Source Audio Zone */}
-      <div className="flex-1 overflow-y-auto px-5 lg:px-8 py-8">
+      <div className="shrink-0 lg:shrink lg:flex-1 lg:overflow-y-auto px-4 sm:px-5 lg:px-8 py-6 lg:py-8">
         <div className="max-w-2xl mx-auto space-y-6">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-neutral-950">
@@ -219,7 +219,7 @@ export const SpeechToSpeechView: React.FC<SpeechToSpeechViewProps> = ({
               const file = e.dataTransfer.files?.[0];
               if (file) attachSource(file, file.name);
             }}
-            className="border border-dashed border-neutral-300 rounded-xl p-8 bg-neutral-50/50 text-center space-y-5"
+            className="border border-dashed border-neutral-300 rounded-xl p-5 sm:p-8 bg-neutral-50/50 text-center space-y-5"
           >
             {isRecording ? (
               <div className="space-y-4">
@@ -330,15 +330,15 @@ export const SpeechToSpeechView: React.FC<SpeechToSpeechViewProps> = ({
               type="button"
               onClick={handleConvert}
               disabled={isConverting || !sourceBlob}
-              className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-neutral-950 hover:bg-neutral-800 disabled:bg-neutral-300 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 text-sm font-semibold text-white bg-neutral-950 hover:bg-neutral-800 disabled:bg-neutral-300 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer max-w-full"
             >
               {isConverting ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                   <span>Transforming voice...</span>
                 </>
               ) : (
-                <span>Generate speech in {targetVoice.name}&apos;s voice</span>
+                <span className="truncate">Generate speech in {targetVoice.name}&apos;s voice</span>
               )}
             </button>
           </div>
@@ -354,7 +354,7 @@ export const SpeechToSpeechView: React.FC<SpeechToSpeechViewProps> = ({
       </div>
 
       {/* Right Target Voice & Settings */}
-      <aside className="w-full lg:w-[360px] shrink-0 border-t lg:border-t-0 lg:border-l border-neutral-200 bg-neutral-50/40 p-5 space-y-6 overflow-y-auto">
+      <aside className="w-full lg:w-[360px] shrink-0 border-t lg:border-t-0 lg:border-l border-neutral-200 bg-neutral-50/40 p-4 sm:p-5 space-y-6 lg:overflow-y-auto">
         <div className="space-y-2">
           <label className="text-xs font-semibold text-neutral-900">Target voice</label>
           <button

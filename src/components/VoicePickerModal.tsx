@@ -67,11 +67,11 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-3xl max-h-[82vh] bg-white border border-neutral-200 rounded-xl shadow-xl flex flex-col overflow-hidden"
+        className="w-full max-w-3xl max-h-[88dvh] sm:max-h-[82vh] bg-white border border-neutral-200 rounded-xl shadow-xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -166,7 +166,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
                     onSelectVoice(voice);
                     onClose();
                   }}
-                  className={`flex items-center justify-between gap-4 px-5 py-3.5 transition-colors cursor-pointer ${
+                  className={`flex items-center justify-between gap-2.5 sm:gap-4 px-4 sm:px-5 py-3.5 transition-colors cursor-pointer ${
                     isSelected ? "bg-neutral-50" : "hover:bg-neutral-50/70"
                   }`}
                 >

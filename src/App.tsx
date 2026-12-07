@@ -494,7 +494,7 @@ export default function App() {
   );
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-white text-neutral-950">
+    <div className="h-[100dvh] w-full overflow-hidden flex bg-white text-neutral-950">
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex w-60 shrink-0 border-r border-neutral-200 bg-neutral-50/50 flex-col">
         {renderSidebarNav()}

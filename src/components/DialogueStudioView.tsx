@@ -173,7 +173,7 @@ export const DialogueStudioView: React.FC<DialogueStudioViewProps> = ({
               <code className="font-mono text-xs text-neutral-700">|mhm|</code>).
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {DIALOGUE_PRESETS.map((p, idx) => (
               <button
                 key={p.label}
@@ -266,13 +266,13 @@ export const DialogueStudioView: React.FC<DialogueStudioViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
+                  <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
                     <input
                       type="text"
                       value={line.direction}
                       onChange={(e) => updateLine(line.id, { direction: e.target.value })}
                       placeholder="Tone cue (e.g., Curious, Whispering)"
-                      className="w-48 px-2.5 py-1 text-xs bg-neutral-50 border border-neutral-200 rounded-md focus:outline-none focus:border-neutral-900"
+                      className="flex-1 sm:flex-initial sm:w-48 px-2.5 py-1.5 text-xs bg-neutral-50 border border-neutral-200 rounded-md focus:outline-none focus:border-neutral-900"
                     />
                     <button
                       type="button"
@@ -307,11 +307,11 @@ export const DialogueStudioView: React.FC<DialogueStudioViewProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
           <button
             type="button"
             onClick={addLine}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-neutral-900 bg-white border border-neutral-200 hover:bg-neutral-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-neutral-900 bg-white border border-neutral-200 hover:bg-neutral-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add turn</span>
@@ -321,7 +321,7 @@ export const DialogueStudioView: React.FC<DialogueStudioViewProps> = ({
             type="button"
             onClick={handleGenerate}
             disabled={isGenerating}
-            className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-neutral-950 hover:bg-neutral-800 disabled:bg-neutral-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-neutral-950 hover:bg-neutral-800 disabled:bg-neutral-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             {isGenerating ? (
               <>

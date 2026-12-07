@@ -130,7 +130,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   };
 
   return (
-    <div className="shrink-0 border-t border-neutral-200 bg-white px-4 lg:px-6 py-3 z-20">
+    <div className="shrink-0 border-t border-neutral-200 bg-white px-3.5 sm:px-4 lg:px-6 py-2.5 sm:py-3 z-20">
       <audio
         ref={audioRef}
         src={blobUrl || undefined}
@@ -142,21 +142,52 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         onEnded={() => onPlayingChange(false)}
       />
 
-      <div className="max-w-7xl mx-auto flex items-center gap-4 lg:gap-6">
-        {/* Left: Voice orb & snippet title */}
-        <div className="flex items-center gap-3 min-w-0 w-44 sm:w-56 shrink-0">
-          <VoiceOrb colors={track.voiceAvatarColors} size="sm" isPlaying={isPlaying} />
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-neutral-950 truncate leading-tight">
-              {track.voiceName}
-            </p>
-            <p className="text-xs text-neutral-500 truncate mt-0.5">{track.title}</p>
+      <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-4 lg:gap-6">
+        {/* Top Row on Mobile / Left+Right Split on Desktop */}
+        <div className="flex items-center justify-between gap-2.5 sm:w-52 lg:w-56 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <VoiceOrb colors={track.voiceAvatarColors} size="sm" isPlaying={isPlaying} />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-neutral-950 truncate leading-tight">
+                {track.voiceName}
+              </p>
+              <p className="text-xs text-neutral-500 truncate mt-0.5">{track.title}</p>
+            </div>
+          </div>
+
+          {/* Mobile-only compact action controls (Speed, WAV, Close) */}
+          <div className="flex sm:hidden items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={cycleRate}
+              className="px-2 py-1 text-xs font-mono tabular-nums font-medium text-neutral-700 hover:text-neutral-950 hover:bg-neutral-100 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              title="Playback speed"
+            >
+              {playbackRate}x
+            </button>
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-neutral-900 border border-neutral-200 hover:bg-neutral-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              aria-label="Download WAV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>WAV</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 text-neutral-400 hover:text-neutral-700 rounded-md transition-colors cursor-pointer"
+              aria-label="Close player"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
         {/* Center: Transport & interactive waveform scrubber */}
-        <div className="flex-1 flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-1 shrink-0">
+        <div className="flex-1 flex items-center gap-2 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             <button
               type="button"
               onClick={() => skip(-10)}
@@ -189,7 +220,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             </button>
           </div>
 
-          <span className="text-xs font-mono tabular-nums text-neutral-500 w-10 text-right shrink-0">
+          <span className="text-[11px] sm:text-xs font-mono tabular-nums text-neutral-500 w-9 sm:w-10 text-right shrink-0">
             {formatDuration(currentTime)}
           </span>
 
@@ -210,7 +241,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               if (e.key === "ArrowRight") skip(2);
               if (e.key === "ArrowLeft") skip(-2);
             }}
-            className="flex-1 h-8 flex items-center gap-[2px] cursor-pointer group min-w-[80px]"
+            className="flex-1 h-7 sm:h-8 flex items-center gap-[2px] cursor-pointer group min-w-[60px]"
           >
             {waveformHeights.map((h, i) => {
               const barRatio = i / WAVE_BARS;
@@ -233,12 +264,12 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             })}
           </div>
 
-          <span className="text-xs font-mono tabular-nums text-neutral-500 w-10 shrink-0">
+          <span className="text-[11px] sm:text-xs font-mono tabular-nums text-neutral-500 w-9 sm:w-10 shrink-0">
             {formatDuration(duration)}
           </span>
         </div>
 
-        {/* Right: Speed, Volume, Download, Dismiss */}
+        {/* Desktop Right: Speed, Volume, Download, Dismiss */}
         <div className="hidden sm:flex items-center gap-2 shrink-0">
           <button
             type="button"
