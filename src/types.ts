@@ -119,9 +119,19 @@ export interface DialogueLine {
   direction: string;
 }
 
+export type VideoAspectRatio = "1:1" | "9:16" | "16:9";
+
+export interface AvatarCalibration {
+  mouthX: number; // normalized 0..1 relative to canvas width
+  mouthY: number; // normalized 0..1 relative to canvas height
+  mouthScale: number; // 0.6..1.6 multiplier
+  eyeY: number; // normalized 0..1 relative to canvas height
+}
+
 export type ActiveNavSection =
   | "tts"
   | "sts"
+  | "avatar"
   | "voices"
   | "clone"
   | "design"

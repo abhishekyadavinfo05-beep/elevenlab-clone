@@ -1,0 +1,19 @@
+{
+  "package_revision": "973b8d41c6bdc8f464608cd76da53d8da4c2dbbe",
+  "files": {
+    "ampixa_talkinghead/__init__.py": "7ecab5e4f51053827a40c3d6e708a73dd7e0d5eed74aef8d5c412ebf59539ea6",
+    "ampixa_talkinghead/_compositor.py": "a3cdeb8dfb7c87f007130e9b87444e3fd03a735bb4143c467f0facf1770d85dc",
+    "ampixa_talkinghead/detector.py": "fa03a55c23c60644da2bd2f33af686ca4898b8ab1d3adae07fdae6daccb9fa72",
+    "ampixa_talkinghead/gestures.py": "c1edfa6a5dc79d9e82a236fafbc9439eb2a8e52602fdb6c4d134de487a5b9e65",
+    "ampixa_talkinghead/weights.py": "f903a54844986d98fae44d550fcc9e508d2f44d8658840847250e73a5abc7d53",
+    "ampixa_talkinghead/mp203_index.json": "47ed90b9708c3cfaeb7f63fad4188a895a4b64445f810fe8fbecdba6cf2f4e6a",
+    "ampixa_talkinghead/ops/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "ampixa_talkinghead/ops/audio2motion.py": "0ecff3cfbdb882e7c5338bfd50d1a6ae4f7f6f567ba71cedfb71dad8536ae86c",
+    "ampixa_talkinghead/ops/condition_handler.py": "f3e38fa53c48aa3745b26dafae4140ae268091062a5201484996a6cd649da8f2",
+    "ampixa_talkinghead/ops/crop.py": "21e1def93de166528758731083c060ec53f7aa1352747e842bcbf518147fe980",
+    "ampixa_talkinghead/ops/eye_info.py": "ba94575934121e98e39d530ba32a396f7bae5a263a97f15d3779c0bfb622c698",
+    "ampixa_talkinghead/ops/get_mask.py": "e5f5736ae4f9ab3a5d33fff16ca5945e4bb8e995033c4f6f2a74bd73027791f5",
+    "ampixa_talkinghead/ops/motion_stitch.py": "853c05bfb724329e3616698b9b8006d88004d7fd1057b6ad2b3483380355c6f6",
+    "ampixa_talkinghead/ops/smooth.py": "2a6eddca5c326ae15271b7a720036063e5ac5b92d21ff9b8d1c71a01423d955e"
+  }
+}

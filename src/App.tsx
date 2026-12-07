@@ -8,6 +8,7 @@ import {
   Mic2,
   Sliders,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { PREMADE_VOICES, TTS_MODELS } from "./data/voices";
@@ -42,6 +43,7 @@ import { SpeechToSpeechView } from "./components/SpeechToSpeechView";
 import { DialogueStudioView } from "./components/DialogueStudioView";
 import { VoicesLibraryView } from "./components/VoicesLibraryView";
 import { HistoryView } from "./components/HistoryView";
+import { TalkingAvatarView } from "./components/TalkingAvatarView";
 
 const DEFAULT_SETTINGS: VoiceSettings = {
   stability: 0.5,
@@ -61,6 +63,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: "tts", label: "Text to Speech", icon: AudioLines },
       { id: "sts", label: "Voice Changer", icon: Mic2 },
+      { id: "avatar", label: "Talking Avatar", icon: Video },
       { id: "dialogue", label: "Studio Dialogue", icon: Users },
     ],
   },
@@ -81,6 +84,7 @@ const NAV_GROUPS: Array<{
 const SECTION_TITLES: Record<ActiveNavSection, string> = {
   tts: "Text to Speech",
   sts: "Voice Changer",
+  avatar: "Talking Avatar",
   dialogue: "Studio Dialogue",
   voices: "Voice Library",
   clone: "Instant Voice Cloning",
@@ -594,6 +598,19 @@ export default function App() {
               targetVoice={selectedVoice}
               onOpenVoicePicker={() => setVoicePickerOpen(true)}
               onConversionComplete={handleAudioItemCreated}
+            />
+          )}
+
+          {activeNav === "avatar" && (
+            <TalkingAvatarView
+              selectedVoice={selectedVoice}
+              modelId={modelId}
+              settings={settings}
+              history={history}
+              onOpenVoicePicker={() => setVoicePickerOpen(true)}
+              onPreviewVoice={handlePreviewVoice}
+              previewingVoiceId={previewingVoiceId}
+              loadingPreviewVoiceId={loadingPreviewVoiceId}
             />
           )}
 
