@@ -518,6 +518,8 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
     }
 
     clearGeneratedOutputs();
+    setRenderProgress(0);
+    setRenderStatusText("");
     setIsCalibrating(false);
     setMobileView("preview");
 
@@ -1214,6 +1216,33 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
                 ? "Neural AI HD synthesizes realistic facial motion, teeth, eye blinks, and lip-sync directly on your GPU."
                 : "Upload any portrait photo, paste your script, pick a voice or audio clip, and preview live lip-sync."}
             </p>
+          )}
+
+          {error && (
+            <div className="lg:hidden w-full max-w-md px-3.5 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 space-y-2">
+              <p>{error}</p>
+              <div className="flex flex-wrap items-center gap-3">
+                {engineMode === "neural" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setEngineMode("webgl");
+                    }}
+                    className="font-semibold underline text-red-800 hover:text-red-950 cursor-pointer"
+                  >
+                    Switch to Instant WebGL mode
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMobileView("setup")}
+                  className="font-semibold underline text-neutral-800 hover:text-neutral-950 cursor-pointer"
+                >
+                  Back to setup
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>

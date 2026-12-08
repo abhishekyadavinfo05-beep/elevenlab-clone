@@ -319,6 +319,10 @@ export class AmpixaTalkingHeadEngine {
     const url = new URL(rel, base).href;
     const r = await fetch(url);
     if (!r.ok) throw new Error(`Could not fetch ${rel}: HTTP ${r.status}`);
+    const ct = r.headers.get("content-type") || "";
+    if (ct.includes("text/html")) {
+      throw new Error(`Neural runtime asset ${rel} is missing from deployment.`);
+    }
     return r;
   }
 
@@ -556,16 +560,27 @@ export class AmpixaTalkingHeadEngine {
       const out = await sess.run(inputs);
       const res: Record<string, { data: unknown; shape: number[] }> = {};
       for (const [k, t] of Object.entries(out)) {
+        const isCpu = t.location === "cpu";
         res[k] = {
-          data: t.location === "cpu" ? t.data.slice() : await t.getData(true),
+          data: isCpu ? t.data.slice() : await t.getData(true),
           shape: t.dims,
         };
-        t.dispose();
+        if (isCpu) {
+          try {
+            t.dispose();
+          } catch {
+            // ignore already-released CPU tensor
+          }
+        }
       }
       return res;
     } finally {
       for (const t of Object.values(inputs)) {
-        t.dispose();
+        try {
+          t.dispose();
+        } catch {
+          // ignore
+        }
       }
     }
   }
@@ -573,13 +588,23 @@ export class AmpixaTalkingHeadEngine {
   private async runAppearance(img256: Float32Array) {
     const ort = this.ort!;
     const sess = await this.ensureSession("appearance");
-    if (this.fS) this.fS.dispose();
+    if (this.fS) {
+      try {
+        this.fS.dispose();
+      } catch {
+        // ignore
+      }
+    }
     const imgTensor = new ort.Tensor("float32", new Float32Array(img256), [1, 3, 256, 256]);
     try {
       const out = await sess.run({ img256: imgTensor });
       this.fS = out.f_s;
     } finally {
-      imgTensor.dispose();
+      try {
+        imgTensor.dispose();
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -671,7 +696,9 @@ export class AmpixaTalkingHeadEngine {
     } finally {
       img.destroy();
     }
-    const [bytes, w, h] = this.avatar.image().toJs();
+    const imgProxy = this.avatar.image() as { toJs: () => [Uint8Array, number, number]; destroy?: () => void };
+    const [bytes, w, h] = imgProxy.toJs();
+    imgProxy.destroy?.();
     this.photo = { rgb: bytes, width: w, height: h };
     this.maps = this.avatar.putback_maps();
     this.registeredKey = cacheKey;
@@ -829,7 +856,14 @@ export class AmpixaTalkingHeadEngine {
 
   private async createEncoders(W: number, H: number, audio: AudioBuffer) {
     let vcfg: VideoEncoderConfig | null = null;
-    for (const codec of ["avc1.640033", "avc1.4d0033", "avc1.42003e"]) {
+    for (const codec of [
+      "avc1.640033",
+      "avc1.4d0033",
+      "avc1.42003e",
+      "avc1.4d002a",
+      "avc1.420028",
+      "avc1.42E01E",
+    ]) {
       const cfg: VideoEncoderConfig = {
         codec,
         width: W,
