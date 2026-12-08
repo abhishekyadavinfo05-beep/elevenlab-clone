@@ -1,6 +1,7 @@
 import { FaceLandmarker, FilesetResolver } from "@mediapipe/tasks-vision";
 import { ArrayBufferTarget, Muxer } from "mp4-muxer";
 import { withFilteredMediaPipeLogs } from "./mediapipeVision";
+import { installGlobalFetchProxy, resolveAssetUrl } from "./remoteFetchProxy";
 import { VideoAspectRatio } from "../types";
 
 const FPS = 25;
@@ -327,20 +328,32 @@ export class AmpixaTalkingHeadEngine {
   }
 
   private async downloadModel(rel: string): Promise<ArrayBuffer> {
-    const url = new URL(rel, HF_MODELS).href;
+    const canonicalUrl = new URL(rel, HF_MODELS).href;
     let cache: Cache | null = null;
     try {
       cache = await caches.open(CACHE_NAME);
     } catch {
       // Cache Storage unavailable in private mode
     }
-    const hit = cache ? await cache.match(url) : null;
+    const hit = cache ? await cache.match(canonicalUrl) : null;
     if (hit) {
       this.reportDownload(rel, 0, 0, true);
       return hit.arrayBuffer();
     }
 
-    const res = await fetch(url);
+    const fetchUrl = await resolveAssetUrl(canonicalUrl);
+    let res: Response;
+    try {
+      res = await fetch(fetchUrl);
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : "";
+      if (/failed to fetch|networkerror|load failed|aborted/i.test(rawMsg)) {
+        throw new Error(
+          `Could not download neural avatar weights (${rel}). Check your connection or switch to Instant WebGL mode.`
+        );
+      }
+      throw err;
+    }
     if (!res.ok) throw new Error(`Could not download neural model ${rel}: HTTP ${res.status}`);
     const total = +(res.headers.get("content-length") || 0);
     const reader = res.body?.getReader();
@@ -365,7 +378,7 @@ export class AmpixaTalkingHeadEngine {
     if (cache) {
       try {
         await cache.put(
-          url,
+          canonicalUrl,
           new Response(buf.slice(0), {
             headers: { "content-type": "application/octet-stream" },
           })
@@ -402,6 +415,7 @@ export class AmpixaTalkingHeadEngine {
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
+      installGlobalFetchProxy();
       const support = await isAmpixaSupportedOnDevice();
       if (!support.supported) {
         throw new Error(support.reason || "Neural avatar engine is unsupported in this browser.");
@@ -413,8 +427,12 @@ export class AmpixaTalkingHeadEngine {
         progressRatio: 0.05,
       });
 
-      const ortMod = (await import(/* @vite-ignore */ ORT_WEBGPU_MJS)) as OrtModuleLike;
-      ortMod.env.wasm.wasmPaths = ORT_WASM_BASE;
+      const [ortWebgpuUrl, ortWasmBaseUrl] = await Promise.all([
+        resolveAssetUrl(ORT_WEBGPU_MJS),
+        resolveAssetUrl(ORT_WASM_BASE),
+      ]);
+      const ortMod = (await import(/* @vite-ignore */ ortWebgpuUrl)) as OrtModuleLike;
+      ortMod.env.wasm.wasmPaths = ortWasmBaseUrl;
       ortMod.env.logLevel = "error";
       this.ort = ortMod;
 
@@ -470,10 +488,14 @@ export class AmpixaTalkingHeadEngine {
       statusText: "Starting facial kinematics engine...",
       progressRatio: 0.08,
     });
-    const { loadPyodide } = (await import(/* @vite-ignore */ PYODIDE_MJS)) as {
+    const [pyodideMjsUrl, pyodideIndexUrl] = await Promise.all([
+      resolveAssetUrl(PYODIDE_MJS),
+      resolveAssetUrl(PYODIDE_INDEX),
+    ]);
+    const { loadPyodide } = (await import(/* @vite-ignore */ pyodideMjsUrl)) as {
       loadPyodide: (opts: { indexURL: string }) => Promise<PyodideInstance>;
     };
-    const py = await loadPyodide({ indexURL: PYODIDE_INDEX });
+    const py = await loadPyodide({ indexURL: pyodideIndexUrl });
     await py.loadPackage(["numpy", "opencv-python"]);
 
     const manifest = (await (await this.fetchAsset("py/pkg/manifest.json")).json()) as {
@@ -504,7 +526,8 @@ export class AmpixaTalkingHeadEngine {
 
   private async initLandmarker(): Promise<FaceLandmarker> {
     return withFilteredMediaPipeLogs(async () => {
-      const fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM);
+      const mediapipeWasmUrl = await resolveAssetUrl(MEDIAPIPE_WASM);
+      const fileset = await FilesetResolver.forVisionTasks(mediapipeWasmUrl);
       const buffer = new Uint8Array(await this.downloadModel("common/face_landmarker.task"));
       return FaceLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetBuffer: buffer, delegate: "CPU" },

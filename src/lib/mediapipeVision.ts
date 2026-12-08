@@ -3,6 +3,7 @@ import {
   FilesetResolver,
   ImageSegmenter,
 } from "@mediapipe/tasks-vision";
+import { installGlobalFetchProxy, resolveAssetUrl } from "./remoteFetchProxy";
 
 const WASM_BASE_URL =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm";
@@ -81,12 +82,18 @@ async function initMediaPipeVision() {
   if (!visionInitPromise) {
     visionInitPromise = withFilteredMediaPipeLogs(async () => {
       try {
-        const vision = await FilesetResolver.forVisionTasks(WASM_BASE_URL);
+        installGlobalFetchProxy();
+        const [wasmUrl, faceModelUrl, segModelUrl] = await Promise.all([
+          resolveAssetUrl(WASM_BASE_URL),
+          resolveAssetUrl(FACE_LANDMARKER_MODEL_URL),
+          resolveAssetUrl(SELFIE_SEGMENTER_MODEL_URL),
+        ]);
+        const vision = await FilesetResolver.forVisionTasks(wasmUrl);
 
         const [faceLandmarker, imageSegmenter] = await Promise.all([
           FaceLandmarker.createFromOptions(vision, {
             baseOptions: {
-              modelAssetPath: FACE_LANDMARKER_MODEL_URL,
+              modelAssetPath: faceModelUrl,
               delegate: "GPU",
             },
             runningMode: "IMAGE",
@@ -96,7 +103,7 @@ async function initMediaPipeVision() {
           }).catch(() =>
             FaceLandmarker.createFromOptions(vision, {
               baseOptions: {
-                modelAssetPath: FACE_LANDMARKER_MODEL_URL,
+                modelAssetPath: faceModelUrl,
                 delegate: "CPU",
               },
               runningMode: "IMAGE",
@@ -105,7 +112,7 @@ async function initMediaPipeVision() {
           ),
           ImageSegmenter.createFromOptions(vision, {
             baseOptions: {
-              modelAssetPath: SELFIE_SEGMENTER_MODEL_URL,
+              modelAssetPath: segModelUrl,
               delegate: "GPU",
             },
             runningMode: "IMAGE",
@@ -114,7 +121,7 @@ async function initMediaPipeVision() {
           }).catch(() =>
             ImageSegmenter.createFromOptions(vision, {
               baseOptions: {
-                modelAssetPath: SELFIE_SEGMENTER_MODEL_URL,
+                modelAssetPath: segModelUrl,
                 delegate: "CPU",
               },
               runningMode: "IMAGE",

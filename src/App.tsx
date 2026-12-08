@@ -34,6 +34,7 @@ import {
 } from "./lib/storage";
 import { synthesizeSpeech } from "./lib/api";
 import { EngineLoadStatus, subscribeEngineStatus } from "./lib/localTtsEngine";
+import { installGlobalFetchProxy } from "./lib/remoteFetchProxy";
 import { ActiveTrack, AudioPlayerBar } from "./components/AudioPlayerBar";
 import { VoicePickerModal } from "./components/VoicePickerModal";
 import { TextToSpeechView } from "./components/TextToSpeechView";
@@ -126,6 +127,7 @@ export default function App() {
   });
 
   useEffect(() => {
+    installGlobalFetchProxy();
     return subscribeEngineStatus(setEngineStatus);
   }, []);
 
@@ -554,8 +556,8 @@ export default function App() {
         {engineStatus.state === "loading" && (
           <div className="shrink-0 border-b border-neutral-200 bg-neutral-50 px-4 lg:px-8 py-2">
             <div className="flex items-center justify-between gap-3 text-xs text-neutral-700 mb-1.5">
-              <span>{engineStatus.message}</span>
-              <span className="font-mono tabular-nums font-medium">{engineStatus.progress}%</span>
+              <span className="min-w-0 truncate">{engineStatus.message}</span>
+              <span className="font-mono tabular-nums font-medium shrink-0">{engineStatus.progress}%</span>
             </div>
             <div className="h-1 w-full bg-neutral-200 rounded-full overflow-hidden">
               <div

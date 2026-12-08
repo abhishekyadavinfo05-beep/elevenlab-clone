@@ -1,9 +1,15 @@
-import { KokoroTTS } from "kokoro-js";
+import { KokoroTTS, env as kokoroEnv } from "kokoro-js";
 import { KokoroVoiceId } from "../types";
 import { applyVocalDsp, concatAudioSegments, encodeFloat32ToWavBase64 } from "./audioDsp";
 import { prepareScriptForNeuralTTS } from "./hindiTranslit";
+import {
+  ensureEdgeProxyAvailable,
+  installGlobalFetchProxy,
+} from "./remoteFetchProxy";
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
+const TRANSFORMERS_WASM_CDN =
+  "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/";
 
 export interface EngineLoadStatus {
   state: "idle" | "loading" | "ready" | "error";
@@ -52,6 +58,12 @@ export async function ensureLocalTtsLoaded(): Promise<KokoroTTS> {
 
   loadPromise = (async () => {
     try {
+      installGlobalFetchProxy();
+      const useProxy = await ensureEdgeProxyAvailable();
+      kokoroEnv.wasmPaths = useProxy
+        ? `${window.location.origin}/px/cdn/npm/@huggingface/transformers@3.8.1/dist/`
+        : TRANSFORMERS_WASM_CDN;
+
       const fileProgress = new Map<string, number>();
 
       const instance = await KokoroTTS.from_pretrained(MODEL_ID, {
@@ -88,16 +100,19 @@ export async function ensureLocalTtsLoaded(): Promise<KokoroTTS> {
       return instance;
     } catch (err) {
       loadPromise = null;
-      const msg =
+      const rawMsg =
         err instanceof Error
           ? err.message
           : "Could not initialize browser neural voice engine.";
+      const friendlyMsg = /failed to fetch|networkerror|load failed|aborted/i.test(rawMsg)
+        ? "Could not download the neural voice model. Check your internet connection and click Generate speech to retry."
+        : rawMsg;
       emitStatus({
         state: "error",
         progress: 0,
-        message: msg,
+        message: friendlyMsg,
       });
-      throw err;
+      throw new Error(friendlyMsg);
     }
   })();
 
