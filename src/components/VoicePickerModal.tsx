@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Check, Loader2, Play, Search, Square, Star, X } from "lucide-react";
 import { VoiceProfile } from "../types";
 import { VoiceOrb } from "./VoiceOrb";
+import { EngineLoadStatus } from "../lib/localTtsEngine";
 
 interface VoicePickerModalProps {
   isOpen: boolean;
@@ -11,6 +12,8 @@ interface VoicePickerModalProps {
   favoriteIds: string[];
   previewingVoiceId: string | null;
   loadingPreviewVoiceId: string | null;
+  engineStatus?: EngineLoadStatus;
+  error?: string | null;
   onSelectVoice: (voice: VoiceProfile) => void;
   onPreviewVoice: (voice: VoiceProfile) => void;
   onToggleFavorite: (voiceId: string) => void;
@@ -26,6 +29,8 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   favoriteIds,
   previewingVoiceId,
   loadingPreviewVoiceId,
+  engineStatus,
+  error,
   onSelectVoice,
   onPreviewVoice,
   onToggleFavorite,
@@ -103,7 +108,6 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search by voice name, accent, tone, or use case..."
                 className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-neutral-900 transition-colors"
-                autoFocus
               />
             </div>
 
@@ -142,6 +146,39 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
             ))}
           </div>
         </div>
+
+        {/* Live Browser Voice Engine Progress / Synthesizing / Error inside Modal (visible on phone!) */}
+        {engineStatus?.state === "loading" && (
+          <div className="px-4 sm:px-5 py-2.5 border-b border-neutral-200 bg-neutral-50 shrink-0">
+            <div className="flex items-center justify-between gap-2 text-xs text-neutral-700 mb-1.5">
+              <span className="truncate">{engineStatus.message}</span>
+              <span className="font-mono tabular-nums font-semibold shrink-0">
+                {engineStatus.progress}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full bg-neutral-200 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-neutral-950 transition-all duration-200"
+                style={{ width: `${Math.max(4, engineStatus.progress)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {engineStatus?.state !== "loading" && loadingPreviewVoiceId && (
+          <div className="px-4 sm:px-5 py-2 border-b border-neutral-200 bg-neutral-50 flex items-center gap-2 text-xs text-neutral-700 shrink-0">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-neutral-950" />
+            <span className="truncate">
+              Generating studio preview in background (cached after first play)...
+            </span>
+          </div>
+        )}
+
+        {error && (
+          <div className="px-4 sm:px-5 py-2.5 border-b border-red-200 bg-red-50 text-xs text-red-700 shrink-0">
+            {error}
+          </div>
+        )}
 
         {/* Voice List */}
         <div className="flex-1 overflow-y-auto divide-y divide-neutral-100">
@@ -187,11 +224,11 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
                         isPlaying={isPreviewing}
                       />
                       {!isPreviewing && (
-                        <span className="absolute inset-0 rounded-full bg-black/0 group-hover:bg-black/35 flex items-center justify-center transition-colors">
+                        <span className="absolute inset-0 rounded-full bg-black/20 sm:bg-black/0 sm:group-hover:bg-black/35 flex items-center justify-center transition-colors">
                           {isLoadingPreview ? (
                             <Loader2 className="w-4 h-4 text-white animate-spin" />
                           ) : (
-                            <Play className="w-3.5 h-3.5 text-white fill-white opacity-0 group-hover:opacity-100 ml-0.5 transition-opacity" />
+                            <Play className="w-3.5 h-3.5 text-white fill-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 ml-0.5 transition-opacity" />
                           )}
                         </span>
                       )}
@@ -219,7 +256,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -227,9 +264,28 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
                         onPreviewVoice(voice);
                       }}
                       disabled={isLoadingPreview}
-                      className="px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:text-neutral-950 hover:bg-neutral-100 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                      className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                        isPreviewing
+                          ? "bg-neutral-950 text-white border-neutral-950"
+                          : "bg-white text-neutral-800 border-neutral-200 hover:bg-neutral-100"
+                      }`}
                     >
-                      {isLoadingPreview ? "Loading..." : isPreviewing ? "Stop" : "Sample"}
+                      {isLoadingPreview ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>Loading...</span>
+                        </>
+                      ) : isPreviewing ? (
+                        <>
+                          <Square className="w-2.5 h-2.5 fill-current" />
+                          <span>Stop</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Sample</span>
+                        </>
+                      )}
                     </button>
 
                     <button

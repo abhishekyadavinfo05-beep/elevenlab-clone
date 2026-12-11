@@ -32,6 +32,7 @@ import {
   synthesizeSpeech,
 } from "../lib/api";
 import { EngineLoadStatus, subscribeEngineStatus } from "../lib/localTtsEngine";
+import { unlockAudioElementOnGesture } from "../lib/mobileAudioUnlock";
 import {
   analyzeSpeechEnvelope,
   buildCaptionChunks,
@@ -609,6 +610,7 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
     }
 
     clearGeneratedOutputs();
+    unlockAudioElementOnGesture(sessionAudioRef.current);
     setRenderProgress(0);
     setRenderStatusText("");
     setIsCalibrating(false);

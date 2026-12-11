@@ -25,8 +25,8 @@ let inFlightProbe: Promise<boolean> | null = null;
 let fetchPatched = false;
 
 export function toProxiedUrl(rawUrl: string): string | null {
-  if (typeof window === "undefined") return null;
-  const origin = window.location.origin;
+  const origin = typeof globalThis !== "undefined" ? globalThis.location?.origin : undefined;
+  if (!origin) return null;
 
   if (HF_PREFIXES.some((p) => rawUrl.startsWith(p))) {
     return `${origin}/px/hf/${rawUrl.slice("https://huggingface.co/".length)}`;
@@ -62,7 +62,7 @@ function getDirectCdnMirrors(rawUrl: string): string[] {
 }
 
 export async function ensureEdgeProxyAvailable(): Promise<boolean> {
-  if (typeof window === "undefined") return false;
+  if (typeof globalThis === "undefined" || !globalThis.location?.origin) return false;
   if (proxyConfirmedTrue) return true;
   if (lastFalseAt && Date.now() - lastFalseAt < 15000) return false;
   if (inFlightProbe) return inFlightProbe;
@@ -121,7 +121,12 @@ function cloneRequestForUrl(
 }
 
 export function installGlobalFetchProxy(): void {
-  if (fetchPatched || typeof window === "undefined" || typeof globalThis.fetch !== "function") {
+  if (
+    fetchPatched ||
+    typeof globalThis === "undefined" ||
+    !globalThis.location?.origin ||
+    typeof globalThis.fetch !== "function"
+  ) {
     return;
   }
   fetchPatched = true;

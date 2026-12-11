@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { VoiceOrb } from "./VoiceOrb";
 import { base64ToBlobUrl, downloadAudioBase64, formatDuration } from "../lib/api";
+import { getSharedAudioElement } from "../lib/mobileAudioUnlock";
 
 export interface ActiveTrack {
   id: string;
@@ -27,6 +28,7 @@ interface AudioPlayerBarProps {
   track: ActiveTrack | null;
   isPlaying: boolean;
   onPlayingChange: (playing: boolean) => void;
+  onPlaybackBlocked?: (notice: string) => void;
   onClose: () => void;
 }
 
@@ -36,6 +38,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   track,
   isPlaying,
   onPlayingChange,
+  onPlaybackBlocked,
   onClose,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -60,11 +63,39 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     });
   }, [track?.id]);
 
+  // Bind events to persistent gesture-unlocked shared <audio> element
   useEffect(() => {
+    const shared = getSharedAudioElement();
+    if (!shared) return;
+    audioRef.current = shared;
+
+    const handleLoaded = () => {
+      const d = shared.duration;
+      if (Number.isFinite(d) && d > 0) setDuration(d);
+    };
+    const handleTime = () => setCurrentTime(shared.currentTime);
+    const handleEnded = () => onPlayingChange(false);
+
+    shared.addEventListener("loadedmetadata", handleLoaded);
+    shared.addEventListener("timeupdate", handleTime);
+    shared.addEventListener("ended", handleEnded);
+
+    return () => {
+      shared.removeEventListener("loadedmetadata", handleLoaded);
+      shared.removeEventListener("timeupdate", handleTime);
+      shared.removeEventListener("ended", handleEnded);
+    };
+  }, [onPlayingChange]);
+
+  useEffect(() => {
+    const shared = getSharedAudioElement();
     if (!track) {
       setBlobUrl(null);
       setCurrentTime(0);
       setDuration(0);
+      if (shared) {
+        shared.pause();
+      }
       return;
     }
     const url = base64ToBlobUrl(track.audioBase64, track.mimeType || "audio/wav");
@@ -72,6 +103,9 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     setCurrentTime(0);
     setDuration(track.durationSec || 0);
     setPlaybackRate(track.initialSpeed || 1);
+    if (shared) {
+      shared.src = url;
+    }
 
     return () => {
       URL.revokeObjectURL(url);
@@ -79,23 +113,23 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   }, [track]);
 
   useEffect(() => {
-    const audio = audioRef.current;
+    const audio = audioRef.current || getSharedAudioElement();
     if (!audio || !blobUrl) return;
     audio.playbackRate = playbackRate;
+    audio.muted = muted;
+    audio.volume = muted ? 0 : volume;
     if (isPlaying) {
-      audio.play().catch(() => {
-        onPlayingChange(false);
+      audio.play().catch((err: unknown) => {
+        const name = err instanceof Error ? err.name : "";
+        if (name !== "AbortError") {
+          onPlayingChange(false);
+          onPlaybackBlocked?.("Sample ready — tap Play or Sample once to start audio.");
+        }
       });
     } else {
       audio.pause();
     }
-  }, [blobUrl, isPlaying, playbackRate, onPlayingChange]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.volume = muted ? 0 : volume;
-  }, [volume, muted]);
+  }, [blobUrl, isPlaying, playbackRate, muted, volume, onPlayingChange, onPlaybackBlocked]);
 
   if (!track) return null;
 
@@ -131,16 +165,6 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
   return (
     <div className="shrink-0 border-t border-neutral-200 bg-white px-3.5 sm:px-4 lg:px-6 py-2.5 sm:py-3 z-20">
-      <audio
-        ref={audioRef}
-        src={blobUrl || undefined}
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
-        }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onEnded={() => onPlayingChange(false)}
-      />
 
       <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-4 lg:gap-6">
         {/* Top Row on Mobile / Left+Right Split on Desktop */}

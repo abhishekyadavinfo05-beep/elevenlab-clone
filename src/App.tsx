@@ -34,7 +34,12 @@ import {
   setCachedPreview,
 } from "./lib/storage";
 import { synthesizeSpeech } from "./lib/api";
-import { EngineLoadStatus, subscribeEngineStatus } from "./lib/localTtsEngine";
+import {
+  EngineLoadStatus,
+  ensureLocalTtsLoaded,
+  subscribeEngineStatus,
+} from "./lib/localTtsEngine";
+import { unlockSharedAudioOnGesture } from "./lib/mobileAudioUnlock";
 import { installGlobalFetchProxy } from "./lib/remoteFetchProxy";
 import { ActiveTrack, AudioPlayerBar } from "./components/AudioPlayerBar";
 import { VoicePickerModal } from "./components/VoicePickerModal";
@@ -161,8 +166,16 @@ export default function App() {
     });
   }, []);
 
+  const openVoicePicker = useCallback(() => {
+    setVoicePickerOpen(true);
+    // Warm neural voice worker while user browses voices so Sample feels snappy with zero UI lag
+    ensureLocalTtsLoaded().catch(() => {});
+  }, []);
+
   const handlePreviewVoice = useCallback(
     async (voice: VoiceProfile) => {
+      unlockSharedAudioOnGesture();
+      setTtsError(null);
       const previewTrackId = `preview_${voice.id}`;
       if (activeTrack?.id === previewTrackId && isTrackPlaying) {
         setIsTrackPlaying(false);
@@ -200,12 +213,20 @@ export default function App() {
         return;
       }
 
-      // Synthesize fresh preview using Gemini 3.8 Flash TTS
+      // Synthesize a concise first-sentence preview (~3x faster on mobile) and cache it
+      const firstSentence =
+        voice.sampleLine
+          .split(/(?<=[.!?।])\s+/)[0]
+          ?.trim() || voice.sampleLine;
+      const previewText =
+        firstSentence.length <= 54
+          ? firstSentence
+          : `${firstSentence.slice(0, 50).replace(/\s+\S*$/, "")}.`;
+
       setLoadingPreviewVoiceId(voice.id);
-      setTtsError(null);
       try {
         const res = await synthesizeSpeech({
-          text: voice.sampleLine,
+          text: previewText,
           voice,
           modelId: "eleven_multilingual_v2",
           settings: {
@@ -216,7 +237,7 @@ export default function App() {
         await setCachedPreview(voice.id, res.audioBase64);
         setActiveTrack({
           id: previewTrackId,
-          title: voice.sampleLine,
+          title: previewText,
           voiceName: voice.name,
           voiceAvatarColors: voice.avatarColors,
           audioBase64: res.audioBase64,
@@ -235,6 +256,7 @@ export default function App() {
 
   const handleGenerateTts = useCallback(async () => {
     if (!ttsText.trim()) return;
+    unlockSharedAudioOnGesture();
     setIsGeneratingTts(true);
     setTtsError(null);
     try {
@@ -285,6 +307,7 @@ export default function App() {
 
   const handlePlayHistoryItem = useCallback(
     (item: HistoryItem) => {
+      unlockSharedAudioOnGesture();
       if (activeTrack?.id === item.id) {
         setIsTrackPlaying((prev) => !prev);
         return;
@@ -378,6 +401,7 @@ export default function App() {
       durationSec: number;
       avatarColors: [string, string, string];
     }) => {
+      unlockSharedAudioOnGesture();
       if (activeTrack?.id === params.id && isTrackPlaying) {
         setIsTrackPlaying(false);
         return;
@@ -585,11 +609,12 @@ export default function App() {
               settings={settings}
               onSettingsChange={setSettings}
               onResetSettings={() => setSettings(DEFAULT_SETTINGS)}
-              onOpenVoicePicker={() => setVoicePickerOpen(true)}
+              onOpenVoicePicker={openVoicePicker}
               onPreviewVoice={handlePreviewVoice}
               previewingVoiceId={previewingVoiceId}
               loadingPreviewVoiceId={loadingPreviewVoiceId}
               isGenerating={isGeneratingTts}
+              engineStatus={engineStatus}
               error={ttsError}
               onGenerate={handleGenerateTts}
               history={history}
@@ -603,7 +628,7 @@ export default function App() {
           {activeNav === "sts" && (
             <SpeechToSpeechView
               targetVoice={selectedVoice}
-              onOpenVoicePicker={() => setVoicePickerOpen(true)}
+              onOpenVoicePicker={openVoicePicker}
               onConversionComplete={handleAudioItemCreated}
             />
           )}
@@ -630,7 +655,7 @@ export default function App() {
               modelId={modelId}
               settings={settings}
               history={history}
-              onOpenVoicePicker={() => setVoicePickerOpen(true)}
+              onOpenVoicePicker={openVoicePicker}
               onPreviewVoice={handlePreviewVoice}
               previewingVoiceId={previewingVoiceId}
               loadingPreviewVoiceId={loadingPreviewVoiceId}
@@ -706,6 +731,7 @@ export default function App() {
           track={activeTrack}
           isPlaying={isTrackPlaying}
           onPlayingChange={setIsTrackPlaying}
+          onPlaybackBlocked={(msg) => setTtsError(msg)}
           onClose={() => {
             setIsTrackPlaying(false);
             setActiveTrack(null);
@@ -722,6 +748,8 @@ export default function App() {
         favoriteIds={favoriteIds}
         previewingVoiceId={previewingVoiceId}
         loadingPreviewVoiceId={loadingPreviewVoiceId}
+        engineStatus={engineStatus}
+        error={ttsError}
         onSelectVoice={(voice) => setSelectedVoiceId(voice.id)}
         onPreviewVoice={handlePreviewVoice}
         onToggleFavorite={handleToggleFavorite}

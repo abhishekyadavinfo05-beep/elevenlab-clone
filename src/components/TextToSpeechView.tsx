@@ -15,6 +15,7 @@ import { LANGUAGES, SAMPLE_PROMPTS, TTS_MODELS } from "../data/voices";
 import { HistoryItem, TTSModelId, VoiceProfile, VoiceSettings } from "../types";
 import { VoiceOrb } from "./VoiceOrb";
 import { downloadAudioBase64, formatDuration, formatRelativeTime } from "../lib/api";
+import { EngineLoadStatus } from "../lib/localTtsEngine";
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -52,6 +53,7 @@ interface TextToSpeechViewProps {
   previewingVoiceId: string | null;
   loadingPreviewVoiceId: string | null;
   isGenerating: boolean;
+  engineStatus?: EngineLoadStatus;
   error: string | null;
   onGenerate: () => void;
   history: HistoryItem[];
@@ -82,6 +84,7 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
   previewingVoiceId,
   loadingPreviewVoiceId,
   isGenerating,
+  engineStatus,
   error,
   onGenerate,
   history,
@@ -350,7 +353,11 @@ export const TextToSpeechView: React.FC<TextToSpeechViewProps> = ({
                 {isGenerating ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Generating...</span>
+                    <span>
+                      {engineStatus?.state === "loading"
+                        ? `Loading AI (${engineStatus.progress}%)`
+                        : "Generating..."}
+                    </span>
                   </>
                 ) : (
                   <span>Generate speech</span>

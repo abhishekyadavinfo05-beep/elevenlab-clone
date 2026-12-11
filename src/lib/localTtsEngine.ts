@@ -15,12 +15,11 @@ export interface EngineLoadStatus {
   state: "idle" | "loading" | "ready" | "error";
   progress: number;
   message: string;
+  synthesizing?: boolean;
 }
 
 type StatusListener = (status: EngineLoadStatus) => void;
 
-let ttsInstance: KokoroTTS | null = null;
-let loadPromise: Promise<KokoroTTS> | null = null;
 let currentStatus: EngineLoadStatus = {
   state: "idle",
   progress: 0,
@@ -46,9 +45,111 @@ export function getEngineStatus(): EngineLoadStatus {
   return currentStatus;
 }
 
-export async function ensureLocalTtsLoaded(): Promise<KokoroTTS> {
-  if (ttsInstance) return ttsInstance;
-  if (loadPromise) return loadPromise;
+// --- Web Worker RPC driver (keeps mobile/desktop UI 100% responsive during WASM compile & inference) ---
+let workerInstance: Worker | null = null;
+let workerUnavailable = false;
+let rpcSeq = 1;
+const pendingRpc = new Map<
+  number,
+  {
+    resolve: (val: unknown) => void;
+    reject: (err: Error) => void;
+  }
+>();
+
+function resetWorker(reason?: string) {
+  if (workerInstance) {
+    try {
+      workerInstance.terminate();
+    } catch {
+      // ignore
+    }
+    workerInstance = null;
+  }
+  const err = new Error(reason || "Voice engine worker reset.");
+  pendingRpc.forEach((p) => p.reject(err));
+  pendingRpc.clear();
+}
+
+function getOrCreateWorker(): Worker | null {
+  if (workerUnavailable || typeof Worker === "undefined") return null;
+  if (workerInstance) return workerInstance;
+
+  try {
+    const w = new Worker(new URL("./ttsWorker.ts", import.meta.url), {
+      type: "module",
+    });
+
+    w.onmessage = (event: MessageEvent) => {
+      const msg = event.data as
+        | { type: "status"; status: EngineLoadStatus }
+        | { type: "loaded"; id: number }
+        | { type: "synthesized"; id: number; buffers: ArrayBuffer[]; sampleRate: number }
+        | { type: "error"; id: number; message: string };
+
+      if (msg.type === "status") {
+        emitStatus(msg.status);
+        return;
+      }
+
+      const pending = pendingRpc.get(msg.id);
+      if (!pending) return;
+      pendingRpc.delete(msg.id);
+
+      if (msg.type === "error") {
+        pending.reject(new Error(msg.message || "Neural voice synthesis failed."));
+        return;
+      }
+
+      if (msg.type === "loaded") {
+        pending.resolve(undefined);
+        return;
+      }
+
+      if (msg.type === "synthesized") {
+        pending.resolve({
+          segments: msg.buffers.map((b) => new Float32Array(b)),
+          sampleRate: msg.sampleRate,
+        });
+      }
+    };
+
+    w.onerror = () => {
+      // Fall back transparently to main-thread synthesis if module worker fails to boot
+      workerUnavailable = true;
+      resetWorker("Worker unavailable");
+    };
+
+    workerInstance = w;
+    return w;
+  } catch {
+    workerUnavailable = true;
+    return null;
+  }
+}
+
+function callWorker<T>(payload: Record<string, unknown>): Promise<T> {
+  const w = getOrCreateWorker();
+  if (!w) {
+    return Promise.reject(new Error("WORKER_UNAVAILABLE"));
+  }
+  const id = rpcSeq++;
+  return new Promise<T>((resolve, reject) => {
+    pendingRpc.set(id, {
+      resolve: resolve as (val: unknown) => void,
+      reject,
+    });
+    w.postMessage({ ...payload, id });
+  });
+}
+
+// --- Main-thread fallback for restricted environments without module Workers ---
+let mainThreadTts: KokoroTTS | null = null;
+let mainThreadLoadPromise: Promise<KokoroTTS> | null = null;
+
+async function ensureMainThreadTtsLoaded(): Promise<KokoroTTS> {
+  if (mainThreadTts) return mainThreadTts;
+  if (mainThreadLoadPromise) return mainThreadLoadPromise;
 
   emitStatus({
     state: "loading",
@@ -56,7 +157,7 @@ export async function ensureLocalTtsLoaded(): Promise<KokoroTTS> {
     message: "Loading browser voice engine (cached once for unlimited offline use)...",
   });
 
-  loadPromise = (async () => {
+  mainThreadLoadPromise = (async () => {
     try {
       installGlobalFetchProxy();
       const useProxy = await ensureEdgeProxyAvailable();
@@ -91,7 +192,7 @@ export async function ensureLocalTtsLoaded(): Promise<KokoroTTS> {
         },
       });
 
-      ttsInstance = instance;
+      mainThreadTts = instance;
       emitStatus({
         state: "ready",
         progress: 100,
@@ -99,7 +200,7 @@ export async function ensureLocalTtsLoaded(): Promise<KokoroTTS> {
       });
       return instance;
     } catch (err) {
-      loadPromise = null;
+      mainThreadLoadPromise = null;
       const rawMsg =
         err instanceof Error
           ? err.message
@@ -116,7 +217,20 @@ export async function ensureLocalTtsLoaded(): Promise<KokoroTTS> {
     }
   })();
 
-  return loadPromise;
+  return mainThreadLoadPromise;
+}
+
+export async function ensureLocalTtsLoaded(): Promise<void> {
+  if (currentStatus.state === "ready") return;
+  try {
+    await callWorker<void>({ type: "load" });
+  } catch (err) {
+    if (err instanceof Error && err.message === "WORKER_UNAVAILABLE") {
+      await ensureMainThreadTtsLoaded();
+      return;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -170,7 +284,6 @@ export async function synthesizeRawFloat32(params: {
   stability?: number;
   styleExaggeration?: number;
 }): Promise<{ samples: Float32Array; sampleRate: number; durationSec: number }> {
-  const tts = await ensureLocalTtsLoaded();
   const prepared = prepareScriptForNeuralTTS(params.text);
   const chunks = splitIntoSpeakableChunks(prepared);
   if (chunks.length === 0) {
@@ -178,16 +291,33 @@ export async function synthesizeRawFloat32(params: {
   }
 
   const speed = Math.max(0.7, Math.min(1.4, params.speed ?? 1.0));
-  const rawSegments: Float32Array[] = [];
+  let rawSegments: Float32Array[];
   let sampleRate = 24000;
 
-  for (const chunk of chunks) {
-    const raw = await tts.generate(chunk, {
-      voice: params.voiceId,
+  try {
+    const workerOut = await callWorker<{ segments: Float32Array[]; sampleRate: number }>({
+      type: "synthesize",
+      chunks,
+      voiceId: params.voiceId,
       speed,
     });
-    sampleRate = raw.sampling_rate || 24000;
-    rawSegments.push(raw.audio);
+    rawSegments = workerOut.segments;
+    sampleRate = workerOut.sampleRate;
+  } catch (err) {
+    if (err instanceof Error && err.message === "WORKER_UNAVAILABLE") {
+      const tts = await ensureMainThreadTtsLoaded();
+      rawSegments = [];
+      for (const chunk of chunks) {
+        const raw = await tts.generate(chunk, {
+          voice: params.voiceId,
+          speed,
+        });
+        sampleRate = raw.sampling_rate || 24000;
+        rawSegments.push(raw.audio);
+      }
+    } else {
+      throw err;
+    }
   }
 
   const merged =
