@@ -18,7 +18,8 @@ export interface ActiveTrack {
   title: string;
   voiceName: string;
   voiceAvatarColors: [string, string, string];
-  audioBase64: string;
+  audioBase64?: string;
+  audioUrl?: string;
   mimeType: string;
   durationSec: number;
   initialSpeed?: number;
@@ -98,6 +99,19 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       }
       return;
     }
+
+    if (track.audioUrl) {
+      setBlobUrl(track.audioUrl);
+      setCurrentTime(0);
+      setDuration(track.durationSec || 0);
+      setPlaybackRate(track.initialSpeed || 1);
+      if (shared) {
+        shared.src = track.audioUrl;
+      }
+      return;
+    }
+
+    if (!track.audioBase64) return;
     const url = base64ToBlobUrl(track.audioBase64, track.mimeType || "audio/wav");
     setBlobUrl(url);
     setCurrentTime(0);
@@ -158,9 +172,21 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     setPlaybackRate(next);
   };
 
+  const isMp3 = track.mimeType.includes("mpeg") || track.audioUrl?.endsWith(".mp3");
+  const formatExt = isMp3 ? "mp3" : "wav";
+
   const handleDownload = () => {
     const slug = track.voiceName.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    downloadAudioBase64(track.audioBase64, `elevenvoice-${slug}-${Date.now()}.wav`, track.mimeType);
+    if (track.audioBase64) {
+      downloadAudioBase64(track.audioBase64, `elevenvoice-${slug}-${Date.now()}.${formatExt}`, track.mimeType);
+    } else if (track.audioUrl) {
+      const a = document.createElement("a");
+      a.href = track.audioUrl;
+      a.download = `elevenvoice-${slug}-${Date.now()}.${formatExt}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
   };
 
   return (
@@ -179,7 +205,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             </div>
           </div>
 
-          {/* Mobile-only compact action controls (Speed, WAV, Close) */}
+          {/* Mobile-only compact action controls (Speed, Format, Close) */}
           <div className="flex sm:hidden items-center gap-1 shrink-0">
             <button
               type="button"
@@ -193,10 +219,10 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               type="button"
               onClick={handleDownload}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-neutral-900 border border-neutral-200 hover:bg-neutral-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              aria-label="Download WAV"
+              aria-label={`Download ${formatExt.toUpperCase()}`}
             >
               <Download className="w-3.5 h-3.5" />
-              <span>WAV</span>
+              <span>{formatExt.toUpperCase()}</span>
             </button>
             <button
               type="button"
@@ -338,7 +364,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-900 border border-neutral-200 hover:bg-neutral-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>WAV</span>
+            <span>{formatExt.toUpperCase()}</span>
           </button>
 
           <button

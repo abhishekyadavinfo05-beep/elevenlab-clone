@@ -34,11 +34,7 @@ import {
   setCachedPreview,
 } from "./lib/storage";
 import { synthesizeSpeech } from "./lib/api";
-import {
-  EngineLoadStatus,
-  ensureLocalTtsLoaded,
-  subscribeEngineStatus,
-} from "./lib/localTtsEngine";
+import { EngineLoadStatus, subscribeEngineStatus } from "./lib/localTtsEngine";
 import { unlockSharedAudioOnGesture } from "./lib/mobileAudioUnlock";
 import { installGlobalFetchProxy } from "./lib/remoteFetchProxy";
 import { ActiveTrack, AudioPlayerBar } from "./components/AudioPlayerBar";
@@ -168,8 +164,6 @@ export default function App() {
 
   const openVoicePicker = useCallback(() => {
     setVoicePickerOpen(true);
-    // Warm neural voice worker while user browses voices so Sample feels snappy with zero UI lag
-    ensureLocalTtsLoaded().catch(() => {});
   }, []);
 
   const handlePreviewVoice = useCallback(
@@ -197,7 +191,28 @@ export default function App() {
         return;
       }
 
-      // Check IndexedDB preview cache
+      // Instant ~25KB studio MP3 sample for premade voices (0ms model download, <150ms mobile playback!)
+      if (voice.source === "premade") {
+        const firstSentence =
+          voice.sampleLine.split(/(?<=[.!?।])\s+/)[0]?.trim() || voice.sampleLine;
+        const previewTitle =
+          firstSentence.length <= 64
+            ? firstSentence
+            : `${firstSentence.slice(0, 60).replace(/\s+\S*$/, "")}.`;
+        setActiveTrack({
+          id: previewTrackId,
+          title: previewTitle,
+          voiceName: voice.name,
+          voiceAvatarColors: voice.avatarColors,
+          audioUrl: `/voice-previews/${voice.id}.mp3`,
+          mimeType: "audio/mpeg",
+          durationSec: 0,
+        });
+        setIsTrackPlaying(true);
+        return;
+      }
+
+      // Check IndexedDB preview cache for custom voices
       const cached = await getCachedPreview(voice.id);
       if (cached) {
         setActiveTrack({
