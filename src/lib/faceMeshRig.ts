@@ -315,6 +315,33 @@ function buildSeparatedLayers(
     }
   }
 
+  // Safeguard: verify center face area around nose/eyes is strongly opaque in foreground
+  let centerSum = 0;
+  let centerCount = 0;
+  const cx = Math.round(noseCenter.x * (w - 1));
+  const cy = Math.round(noseCenter.y * (h - 1));
+  for (let oy = -2; oy <= 2; oy++) {
+    for (let ox = -2; ox <= 2; ox++) {
+      const px = Math.max(0, Math.min(w - 1, cx + ox * 4));
+      const py = Math.max(0, Math.min(h - 1, cy + oy * 4));
+      centerSum += alphaMask[py * w + px];
+      centerCount++;
+    }
+  }
+  const avgCenterAlpha = centerSum / Math.max(1, centerCount);
+  if (avgCenterAlpha < 0.55) {
+    for (let y = 0; y < h; y++) {
+      const ny = y / Math.max(1, h - 1);
+      for (let x = 0; x < w; x++) {
+        const nx = x / Math.max(1, w - 1);
+        const dx = (nx - noseCenter.x) / Math.max(0.24, faceHeight * 0.9);
+        const dy = ny < noseCenter.y ? (ny - noseCenter.y) / (faceHeight * 0.72) : 0;
+        const oval = 1 - smoothstep(0.62, 1.02, Math.hypot(dx, dy));
+        alphaMask[y * w + x] = Math.max(alphaMask[y * w + x], oval);
+      }
+    }
+  }
+
   const src = baseData.data;
   const fg = fgData.data;
   const bg = bgData.data;
@@ -324,7 +351,7 @@ function buildSeparatedLayers(
     fg[idx] = src[idx];
     fg[idx + 1] = src[idx + 1];
     fg[idx + 2] = src[idx + 2];
-    fg[idx + 3] = Math.round(alphaMask[i] * 255);
+    fg[idx + 3] = Math.round(Math.max(0, Math.min(1, alphaMask[i])) * 255);
   }
   fgCtx.putImageData(fgData, 0, 0);
 
@@ -503,9 +530,9 @@ export async function buildPortraitMeshRig(params: {
     features.faceHeight
   );
 
-  // 76x76 adaptive mesh concentrated around face center
-  const gridCols = 76;
-  const gridRows = 76;
+  // 48x48 adaptive mesh concentrated around face center for fast, smooth animation
+  const gridCols = 48;
+  const gridRows = 48;
   const faceFocusY = features.mouthCenter.y * 0.55 + features.noseTip.y * 0.45;
   const axisX = buildAdaptiveAxis(gridCols, features.noseTip.x, features.faceWidth * 0.72);
   const axisY = buildAdaptiveAxis(gridRows, faceFocusY, features.faceHeight * 0.65);

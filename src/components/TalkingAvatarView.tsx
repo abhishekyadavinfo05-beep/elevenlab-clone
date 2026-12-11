@@ -11,13 +11,12 @@ import {
   Play,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Upload,
   Volume2,
 } from "lucide-react";
-import creatorMaleImg from "../assets/images/avatar_creator_male_1796645473630.jpg";
-import hostFemaleImg from "../assets/images/avatar_host_female_1796645473870.jpg";
-import editorialMentorImg from "../assets/images/avatar_editorial_mentor_1796645474751.jpg";
+import { STUDIO_AVATAR_PRESETS } from "../data/avatars";
 import {
   AvatarCalibration,
   HistoryItem,
@@ -32,6 +31,7 @@ import {
   formatDuration,
   synthesizeSpeech,
 } from "../lib/api";
+import { EngineLoadStatus, subscribeEngineStatus } from "../lib/localTtsEngine";
 import {
   analyzeSpeechEnvelope,
   buildCaptionChunks,
@@ -49,10 +49,18 @@ import {
 } from "../lib/talkingAvatarEngine";
 import {
   AmpixaEmotion,
+  AvatarPerformanceStyle,
+  extractFrameUrlFromVideoFile,
   getSharedAmpixaEngine,
   isAmpixaSupportedOnDevice,
   prepareCroppedPortraitBlob,
+  StudioVisualGrade,
 } from "../lib/ampixaEngine";
+import {
+  checkMuapiStatus,
+  CLOUD_LIPSYNC_MODELS,
+  runCloudLipSync,
+} from "../lib/muapiClient";
 
 interface LiveAvatarSession {
   audioUrl: string;
@@ -62,6 +70,26 @@ interface LiveAvatarSession {
   envelope: VisemeFrameMetrics[];
   captions: Array<{ start: number; end: number; text: string }>;
   durationSec: number;
+}
+
+interface VideoTakeEntry {
+  id: string;
+  title: string;
+  engineLabel: string;
+  styleLabel: string;
+  aspectRatio: VideoAspectRatio;
+  video: RenderedTalkingVideo;
+  audioBase64?: string;
+  createdAt: number;
+}
+
+export interface IncomingAvatarHandoff {
+  url: string;
+  name: string;
+  script?: string;
+  style?: AvatarPerformanceStyle;
+  emotion?: AmpixaEmotion;
+  nonce: number;
 }
 
 interface TalkingAvatarViewProps {
@@ -74,39 +102,9 @@ interface TalkingAvatarViewProps {
   previewingVoiceId: string | null;
   loadingPreviewVoiceId: string | null;
   initialScript?: string;
+  incomingAvatar?: IncomingAvatarHandoff | null;
+  onOpenAvatarMaker?: () => void;
 }
-
-interface PresetAvatar {
-  id: string;
-  label: string;
-  role: string;
-  src: string;
-  calibration: AvatarCalibration;
-}
-
-const PRESET_AVATARS: PresetAvatar[] = [
-  {
-    id: "creator_male",
-    label: "Aarav",
-    role: "Creator",
-    src: creatorMaleImg,
-    calibration: { mouthX: 0.5, mouthY: 0.46, mouthScale: 1.0, eyeY: 0.355 },
-  },
-  {
-    id: "host_female",
-    label: "Rachel",
-    role: "Podcast Host",
-    src: hostFemaleImg,
-    calibration: { mouthX: 0.5, mouthY: 0.44, mouthScale: 1.0, eyeY: 0.34 },
-  },
-  {
-    id: "editorial_mentor",
-    label: "George",
-    role: "Narrator",
-    src: editorialMentorImg,
-    calibration: { mouthX: 0.5, mouthY: 0.47, mouthScale: 1.0, eyeY: 0.35 },
-  },
-];
 
 const AVATAR_SCRIPT_IDEAS = [
   {
@@ -129,13 +127,15 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
   previewingVoiceId,
   loadingPreviewVoiceId,
   initialScript,
+  incomingAvatar,
+  onOpenAvatarMaker,
 }) => {
   // Photo state
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_AVATARS[0].id);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(STUDIO_AVATAR_PRESETS[0].id);
   const [customPhotoUrl, setCustomPhotoUrl] = useState<string | null>(null);
   const [customPhotoName, setCustomPhotoName] = useState<string>("");
   const [calibration, setCalibration] = useState<AvatarCalibration>(
-    PRESET_AVATARS[0].calibration
+    STUDIO_AVATAR_PRESETS[0].calibration
   );
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [useManualOverride, setUseManualOverride] = useState(false);
@@ -156,14 +156,22 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
   const [recordSeconds, setRecordSeconds] = useState(0);
 
   // Engine & video output options
-  const [engineMode, setEngineMode] = useState<"neural" | "webgl">("neural");
+  const [engineMode, setEngineMode] = useState<"neural" | "webgl" | "cloud">("neural");
   const [neuralSupported, setNeuralSupported] = useState(true);
   const [neuralUnsupportedReason, setNeuralUnsupportedReason] = useState<string | null>(null);
+  const [cloudConfigured, setCloudConfigured] = useState(false);
+  const [cloudModelId, setCloudModelId] = useState<string>(CLOUD_LIPSYNC_MODELS[0].id);
+  const [cloudResolution, setCloudResolution] = useState<string>("720p");
   const [emotion, setEmotion] = useState<AmpixaEmotion>("happy");
+  const [performanceStyle, setPerformanceStyle] =
+    useState<AvatarPerformanceStyle>("conversational");
+  const [visualGrade, setVisualGrade] = useState<StudioVisualGrade>("natural");
   const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>("1:1");
   const [enableHeadMotion, setEnableHeadMotion] = useState(true);
+  const [enableGestures, setEnableGestures] = useState(true);
   const [enableBlinks, setEnableBlinks] = useState(true);
   const [showCaptions, setShowCaptions] = useState(true);
+  const [customVideoBlob, setCustomVideoBlob] = useState<Blob | null>(null);
 
   // Render & mobile view state
   const [mobileView, setMobileView] = useState<"setup" | "preview">("setup");
@@ -176,6 +184,12 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
   const [isPlayingLive, setIsPlayingLive] = useState(false);
   const [liveTimeSec, setLiveTimeSec] = useState(0);
   const [renderedVideo, setRenderedVideo] = useState<RenderedTalkingVideo | null>(null);
+  const [videoTakes, setVideoTakes] = useState<VideoTakeEntry[]>([]);
+  const [ttsEngineStatus, setTtsEngineStatus] = useState<EngineLoadStatus>({
+    state: "idle",
+    progress: 0,
+    message: "",
+  });
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
@@ -194,19 +208,51 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
     photo?: string | null;
     audio?: string | null;
     session?: string | null;
-    video?: string | null;
-  }>({});
+    takes: VideoTakeEntry[];
+  }>({ takes: [] });
   urlCleanupRef.current = {
     photo: customPhotoUrl,
     audio: uploadedAudioUrl,
     session: liveSession?.audioUrl,
-    video: renderedVideo?.url,
+    takes: videoTakes,
   };
 
   const activePhotoSrc = useMemo(() => {
     if (customPhotoUrl) return customPhotoUrl;
-    return PRESET_AVATARS.find((p) => p.id === selectedPresetId)?.src || PRESET_AVATARS[0].src;
+    return (
+      STUDIO_AVATAR_PRESETS.find((p) => p.id === selectedPresetId)?.src ||
+      STUDIO_AVATAR_PRESETS[0].src
+    );
   }, [customPhotoUrl, selectedPresetId]);
+
+  // Apply custom styled portrait & script sent from AI Avatar Maker
+  const appliedHandoffNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!incomingAvatar || incomingAvatar.nonce === appliedHandoffNonceRef.current) {
+      return;
+    }
+    appliedHandoffNonceRef.current = incomingAvatar.nonce;
+    setCustomPhotoUrl((prev) => {
+      if (prev && prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+      return incomingAvatar.url;
+    });
+    setCustomPhotoName(incomingAvatar.name);
+    setSelectedPresetId("");
+    setCustomVideoBlob(null);
+    setUseManualOverride(false);
+    setCalibration({ mouthX: 0.5, mouthY: 0.45, mouthScale: 1.0, eyeY: 0.34 });
+    setRenderedVideo(null);
+    if (incomingAvatar.script) {
+      setScript(incomingAvatar.script);
+    }
+    if (incomingAvatar.style) {
+      setPerformanceStyle(incomingAvatar.style);
+    }
+    if (incomingAvatar.emotion) {
+      setEmotion(incomingAvatar.emotion);
+    }
+    setRigRevision((v) => v + 1);
+  }, [incomingAvatar]);
 
   const savedAudioClips = useMemo(
     () => history.filter((item) => item.audioBase64).slice(0, 20),
@@ -224,10 +270,10 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
   useEffect(() => {
     return () => {
       const refs = urlCleanupRef.current;
-      if (refs.photo) URL.revokeObjectURL(refs.photo);
+      if (refs.photo && refs.photo.startsWith("blob:")) URL.revokeObjectURL(refs.photo);
       if (refs.audio) URL.revokeObjectURL(refs.audio);
       if (refs.session) URL.revokeObjectURL(refs.session);
-      if (refs.video) URL.revokeObjectURL(refs.video);
+      refs.takes.forEach((t) => URL.revokeObjectURL(t.video.url));
       if (timerRef.current) window.clearInterval(timerRef.current);
       abortControllerRef.current?.abort();
       webglRendererRef.current?.dispose();
@@ -235,19 +281,28 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
     };
   }, []);
 
-  // Check WebGPU + WebCodecs + JSPI support for Neural AI HD mode
+  // Check WebGPU + WebCodecs + JSPI support AND optional server-side Cloud HD (MuAPI) availability
   useEffect(() => {
     let active = true;
+    const unsubEngine = subscribeEngineStatus((status) => {
+      if (active) setTtsEngineStatus(status);
+    });
     isAmpixaSupportedOnDevice().then((res) => {
       if (!active) return;
       if (!res.supported) {
         setNeuralSupported(false);
         setNeuralUnsupportedReason(res.reason || null);
-        setEngineMode("webgl");
+        setEngineMode((prev) => (prev === "neural" ? "webgl" : prev));
+      }
+    });
+    checkMuapiStatus().then((status) => {
+      if (active && status.configured) {
+        setCloudConfigured(true);
       }
     });
     return () => {
       active = false;
+      unsubEngine();
     };
   }, []);
 
@@ -378,10 +433,14 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
     }
 
     let rafId = 0;
-    const tick = () => {
-      const audio = sessionAudioRef.current;
-      if (audio) {
-        drawAtTime(audio.currentTime);
+    let lastDrawMs = 0;
+    const tick = (now: number) => {
+      if (now - lastDrawMs >= 40) {
+        lastDrawMs = now;
+        const audio = sessionAudioRef.current;
+        if (audio) {
+          drawAtTime(audio.currentTime);
+        }
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -401,6 +460,31 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
     script,
   ]);
 
+  const pushTakeEntry = (
+    video: RenderedTalkingVideo,
+    engineLabel: string,
+    spokenText: string,
+    audioBase64?: string
+  ) => {
+    const cleanSnippet = spokenText.replace(/<[^>]+>/g, " ").trim().slice(0, 32) || "Talking avatar take";
+    const entry: VideoTakeEntry = {
+      id: `take_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: cleanSnippet,
+      engineLabel,
+      styleLabel: performanceStyle,
+      aspectRatio,
+      video,
+      audioBase64,
+      createdAt: Date.now(),
+    };
+    setVideoTakes((prev) => {
+      const next = [entry, ...prev];
+      const trimmed = next.slice(0, 6);
+      next.slice(6).forEach((old) => URL.revokeObjectURL(old.video.url));
+      return trimmed;
+    });
+  };
+
   const clearGeneratedOutputs = () => {
     setIsPlayingLive(false);
     setLiveTimeSec(0);
@@ -408,30 +492,37 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
       if (prev?.audioUrl) URL.revokeObjectURL(prev.audioUrl);
       return null;
     });
-    setRenderedVideo((prev) => {
-      if (prev?.url) URL.revokeObjectURL(prev.url);
-      return null;
-    });
+    setRenderedVideo(null);
   };
 
-  const handlePhotoUpload = (file?: File) => {
+  const handlePhotoUpload = async (file?: File) => {
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setError("Please select an image file (JPG, PNG, or WebP) for the avatar photo.");
+    if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
+      setError("Please select an image (JPG, PNG, WebP) or presenter video clip (MP4, WebM).");
       return;
     }
-    if (customPhotoUrl) URL.revokeObjectURL(customPhotoUrl);
-    const url = URL.createObjectURL(file);
-    setCustomPhotoUrl(url);
-    setCustomPhotoName(file.name);
-    setSelectedPresetId("");
-    setUseManualOverride(false);
-    setCalibration({ mouthX: 0.5, mouthY: 0.54, mouthScale: 1.0, eyeY: 0.42 });
-    setRenderedVideo((prev) => {
-      if (prev?.url) URL.revokeObjectURL(prev.url);
-      return null;
-    });
     setError(null);
+
+    try {
+      let nextUrl: string;
+      if (file.type.startsWith("video/")) {
+        nextUrl = await extractFrameUrlFromVideoFile(file);
+        setCustomVideoBlob(file);
+      } else {
+        nextUrl = URL.createObjectURL(file);
+        setCustomVideoBlob(null);
+      }
+
+      if (customPhotoUrl && customPhotoUrl.startsWith("blob:")) URL.revokeObjectURL(customPhotoUrl);
+      setCustomPhotoUrl(nextUrl);
+      setCustomPhotoName(file.name);
+      setSelectedPresetId("");
+      setUseManualOverride(false);
+      setCalibration({ mouthX: 0.5, mouthY: 0.54, mouthScale: 1.0, eyeY: 0.42 });
+      setRenderedVideo(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load portrait media.");
+    }
   };
 
   const handleAudioUpload = (file?: File) => {
@@ -561,6 +652,66 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
       const captions = buildCaptionChunks(spokenText, decoded.buffer.duration);
       const audioUrl = URL.createObjectURL(decoded.blob);
 
+      if (engineMode === "cloud" && cloudConfigured) {
+        setPhase("rendering");
+        setRenderProgress(8);
+        setRenderStatusText("Connecting to Cloud Studio HD...");
+        setRenderTimeLabel("");
+
+        const img = await loadImageElement(activePhotoSrc);
+        if (controller.signal.aborted) return;
+
+        const chosenModel = CLOUD_LIPSYNC_MODELS.find((m) => m.id === cloudModelId) || CLOUD_LIPSYNC_MODELS[0];
+        const useVideoInput = Boolean(customVideoBlob && chosenModel.supportsVideoInput);
+        const portraitBlob = useVideoInput
+          ? undefined
+          : await prepareCroppedPortraitBlob(img, aspectRatio);
+
+        const stylePromptMap: Record<AvatarPerformanceStyle, string> = {
+          conversational: "Natural presenter speaking directly to camera with subtle expressive head nods and soft studio lighting.",
+          presenter: "Confident keynote presenter speaking clearly to camera with expressive gestures and poised posture.",
+          podcast: "Warm podcast host speaking naturally with expressive facial reactions and realistic eye contact.",
+          calm: "Calm, composed narrator speaking smoothly with gentle breathing and steady gaze.",
+        };
+
+        const cloudRes = await runCloudLipSync({
+          model: chosenModel.id,
+          imageBlob: portraitBlob,
+          videoBlob: useVideoInput ? customVideoBlob || undefined : undefined,
+          audioBlob: decoded.blob,
+          prompt: stylePromptMap[performanceStyle],
+          resolution: cloudResolution,
+          onProgress: (pct, text) => {
+            setRenderProgress(pct);
+            setRenderStatusText(text);
+          },
+          abortSignal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        const videoObjUrl = URL.createObjectURL(cloudRes.blob);
+        const videoOut: RenderedTalkingVideo = {
+          blob: cloudRes.blob,
+          url: videoObjUrl,
+          mimeType: "video/mp4",
+          extension: "mp4",
+          durationSec: Number(decoded.buffer.duration.toFixed(2)),
+        };
+        setRenderedVideo(videoOut);
+        pushTakeEntry(videoOut, chosenModel.name, spokenText, audioBase64ToUse);
+        setLiveSession({
+          audioUrl,
+          audioBuffer: decoded.buffer,
+          audioBase64: audioBase64ToUse,
+          scriptText: spokenText,
+          envelope,
+          captions,
+          durationSec: decoded.buffer.duration,
+        });
+        setPhase("idle");
+        return;
+      }
+
       if (engineMode === "neural") {
         setPhase("rendering");
         setRenderProgress(4);
@@ -591,6 +742,9 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
           audioBuffer: decoded.buffer,
           emotion,
           headMotion: enableHeadMotion,
+          performanceStyle,
+          enableGestures,
+          visualGrade,
           captions: showCaptions ? captions : [],
           previewCanvas: previewCanvasRef.current,
           abortSignal: controller.signal,
@@ -598,13 +752,15 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
         if (controller.signal.aborted) return;
 
         const videoUrl = URL.createObjectURL(res.blob);
-        setRenderedVideo({
+        const videoOut: RenderedTalkingVideo = {
           blob: res.blob,
           url: videoUrl,
           mimeType: "video/mp4",
           extension: "mp4",
           durationSec: res.durationSec,
-        });
+        };
+        setRenderedVideo(videoOut);
+        pushTakeEntry(videoOut, "Neural AI HD", spokenText, audioBase64ToUse);
         setLiveSession({
           audioUrl,
           audioBuffer: decoded.buffer,
@@ -672,6 +828,8 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
     abortControllerRef.current = controller;
 
     try {
+      webglRendererRef.current?.dispose();
+      webglRendererRef.current = null;
       const img = await loadImageElement(activePhotoSrc);
       const canvas = previewCanvasRef.current;
       if (!canvas) throw new Error("Preview canvas is not ready.");
@@ -696,6 +854,7 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
       });
 
       setRenderedVideo(video);
+      pushTakeEntry(video, "Instant WebGL", liveSession.scriptText, liveSession.audioBase64);
       downloadVideoBlob(
         video.blob,
         `elevenvoice-talking-avatar-${Date.now()}`,
@@ -739,7 +898,7 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
   const isBusy = phase !== "idle";
   const showRenderedPlayer = Boolean(renderedVideo && !isBusy);
   const showIdlePhotoPreview = Boolean(
-    engineMode === "neural" && !isBusy && !renderedVideo
+    engineMode !== "webgl" && !isBusy && !renderedVideo
   );
 
   return (
@@ -838,10 +997,7 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
                   onClick={() => {
                     setError(null);
                     setEngineMode("webgl");
-                    setRenderedVideo((prev) => {
-                      if (prev?.url) URL.revokeObjectURL(prev.url);
-                      return null;
-                    });
+                    setRenderedVideo(null);
                   }}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     engineMode === "webgl"
@@ -851,6 +1007,24 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
                 >
                   Instant WebGL
                 </button>
+                {cloudConfigured && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setError(null);
+                      setEngineMode("cloud");
+                      setIsCalibrating(false);
+                    }}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      engineMode === "cloud"
+                        ? "bg-white text-neutral-950 shadow-xs"
+                        : "text-neutral-600 hover:text-neutral-950"
+                    }`}
+                  >
+                    Cloud Studio HD
+                  </button>
+                )}
               </div>
 
               {engineMode === "webgl" && (
@@ -971,21 +1145,32 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
                 <div className="flex items-center justify-between gap-3 text-xs mb-2">
                   <span className="font-medium truncate">
                     {phase === "synthesizing"
-                      ? `Synthesizing ${selectedVoice.name} voiceover...`
+                      ? ttsEngineStatus.state === "loading" && ttsEngineStatus.message
+                        ? ttsEngineStatus.message
+                        : `Synthesizing ${selectedVoice.name} voiceover...`
                       : renderStatusText || `Rendering video (${renderTimeLabel})`}
                   </span>
-                  {phase === "rendering" && (
+                  {(phase === "rendering" ||
+                    (phase === "synthesizing" && ttsEngineStatus.state === "loading")) && (
                     <span className="font-mono tabular-nums font-semibold shrink-0">
-                      {renderProgress}%
+                      {phase === "rendering" ? renderProgress : ttsEngineStatus.progress}%
                     </span>
                   )}
                 </div>
                 <div className="h-1.5 w-full bg-white/25 rounded-full overflow-hidden">
                   <div
                     className={`h-full bg-white transition-all duration-150 ${
-                      phase === "synthesizing" ? "animate-pulse w-1/2" : ""
+                      phase === "synthesizing" && ttsEngineStatus.state !== "loading"
+                        ? "animate-pulse w-1/2"
+                        : ""
                     }`}
-                    style={phase === "rendering" ? { width: `${Math.max(4, renderProgress)}%` } : undefined}
+                    style={
+                      phase === "rendering"
+                        ? { width: `${Math.max(4, renderProgress)}%` }
+                        : ttsEngineStatus.state === "loading"
+                          ? { width: `${Math.max(5, ttsEngineStatus.progress)}%` }
+                          : undefined
+                    }
                   />
                 </div>
               </div>
@@ -1213,9 +1398,53 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
           ) : (
             <p className="text-xs text-neutral-500 text-center max-w-md">
               {engineMode === "neural"
-                ? "Neural AI HD synthesizes realistic facial motion, teeth, eye blinks, and lip-sync directly on your GPU."
-                : "Upload any portrait photo, paste your script, pick a voice or audio clip, and preview live lip-sync."}
+                ? "Neural AI HD synthesizes speech-synced head nods, upper-body breathing, eye blinks, and teeth movement directly in your browser."
+                : engineMode === "cloud"
+                  ? "Cloud Studio HD renders photorealistic talking presenter videos using Open-Generative-AI cloud models."
+                  : "Upload any portrait photo or video frame, paste your script, pick a voice, and preview live lip-sync."}
             </p>
+          )}
+
+          {/* Session Takes Gallery */}
+          {videoTakes.length > 0 && !isBusy && (
+            <div className="w-full max-w-2xl pt-2 border-t border-neutral-200/80 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-neutral-800">
+                  Recent takes ({videoTakes.length})
+                </span>
+                <span className="text-neutral-400">Click any take to preview or export</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {videoTakes.map((take) => {
+                  const isActive = renderedVideo?.url === take.video.url;
+                  return (
+                    <button
+                      key={take.id}
+                      type="button"
+                      onClick={() => setRenderedVideo(take.video)}
+                      className={`flex items-center justify-between gap-2.5 px-3 py-2 text-left rounded-lg border transition-colors cursor-pointer ${
+                        isActive
+                          ? "bg-white border-neutral-950"
+                          : "bg-white/80 border-neutral-200 hover:border-neutral-300"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-neutral-900 truncate">
+                          {take.title}
+                        </p>
+                        <p className="text-[11px] text-neutral-500 truncate">
+                          {take.engineLabel} · {take.styleLabel} ·{" "}
+                          <span className="font-mono tabular-nums">
+                            {formatDuration(take.video.durationSec)}
+                          </span>
+                        </p>
+                      </div>
+                      <Film className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
 
           {error && (
@@ -1257,46 +1486,56 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
           {/* 1. Avatar Photo Picker */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-neutral-900">1. Avatar photo</label>
+              <label className="text-xs font-semibold text-neutral-900">1. Avatar photo or clip</label>
               <input
                 ref={photoInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,video/*"
                 className="hidden"
                 onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
               />
-              <button
-                type="button"
-                onClick={() => photoInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-800 hover:text-neutral-950 cursor-pointer whitespace-nowrap"
-              >
-                <ImagePlus className="w-3.5 h-3.5" />
-                <span>Upload photo</span>
-              </button>
+              <div className="flex items-center gap-3">
+                {onOpenAvatarMaker && (
+                  <button
+                    type="button"
+                    onClick={onOpenAvatarMaker}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-600 hover:text-neutral-950 cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Studio Maker</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-800 hover:text-neutral-950 cursor-pointer whitespace-nowrap"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>Upload</span>
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-4 gap-2">
-              {PRESET_AVATARS.map((preset) => {
+            <div className="grid grid-cols-5 gap-1.5">
+              {STUDIO_AVATAR_PRESETS.map((preset) => {
                 const isSelected = !customPhotoUrl && selectedPresetId === preset.id;
                 return (
                   <button
                     key={preset.id}
                     type="button"
                     onClick={() => {
-                      if (customPhotoUrl) {
+                      if (customPhotoUrl && customPhotoUrl.startsWith("blob:")) {
                         URL.revokeObjectURL(customPhotoUrl);
-                        setCustomPhotoUrl(null);
                       }
+                      setCustomPhotoUrl(null);
+                      setCustomVideoBlob(null);
                       setCustomPhotoName("");
                       setSelectedPresetId(preset.id);
                       setUseManualOverride(false);
                       setCalibration(preset.calibration);
-                      setRenderedVideo((prev) => {
-                        if (prev?.url) URL.revokeObjectURL(prev.url);
-                        return null;
-                      });
+                      setRenderedVideo(null);
                     }}
-                    className={`group relative rounded-xl overflow-hidden border text-left transition-colors cursor-pointer ${
+                    className={`group relative rounded-lg overflow-hidden border text-left transition-colors cursor-pointer ${
                       isSelected
                         ? "border-neutral-950 ring-2 ring-neutral-950/15"
                         : "border-neutral-200 hover:border-neutral-300"
@@ -1305,10 +1544,10 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
                     <img
                       src={preset.src}
                       alt={preset.label}
-                      className="w-full aspect-square object-cover"
+                      className="w-full aspect-square object-cover object-top"
                     />
-                    <div className="px-1.5 py-1 bg-white">
-                      <p className="text-[11px] font-semibold text-neutral-900 truncate">
+                    <div className="px-1 py-0.5 bg-white">
+                      <p className="text-[10px] font-semibold text-neutral-900 truncate">
                         {preset.label}
                       </p>
                     </div>
@@ -1320,7 +1559,7 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
               <button
                 type="button"
                 onClick={() => photoInputRef.current?.click()}
-                className={`relative rounded-xl overflow-hidden border flex flex-col items-center justify-center transition-colors cursor-pointer ${
+                className={`relative rounded-lg overflow-hidden border flex flex-col items-center justify-center transition-colors cursor-pointer ${
                   customPhotoUrl
                     ? "border-neutral-950 ring-2 ring-neutral-950/15 bg-white"
                     : "border-dashed border-neutral-300 bg-neutral-50 hover:bg-neutral-100"
@@ -1331,16 +1570,16 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
                     <img
                       src={customPhotoUrl}
                       alt={customPhotoName || "Uploaded avatar"}
-                      className="w-full aspect-square object-cover"
+                      className="w-full aspect-square object-cover object-top"
                     />
-                    <div className="w-full px-1.5 py-1 bg-white">
-                      <p className="text-[11px] font-semibold text-neutral-900 truncate">Custom</p>
+                    <div className="w-full px-1 py-0.5 bg-white">
+                      <p className="text-[10px] font-semibold text-neutral-900 truncate">Custom</p>
                     </div>
                   </>
                 ) : (
-                  <div className="p-2 flex flex-col items-center gap-1 text-center">
-                    <Upload className="w-4 h-4 text-neutral-500" />
-                    <span className="text-[11px] font-medium text-neutral-600">Your photo</span>
+                  <div className="p-1.5 flex flex-col items-center gap-0.5 text-center">
+                    <Upload className="w-3.5 h-3.5 text-neutral-500" />
+                    <span className="text-[10px] font-medium text-neutral-600">Yours</span>
                   </div>
                 )}
               </button>
@@ -1541,34 +1780,119 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
             )}
           </div>
 
-          {/* 4. Motion, Expression & Caption Options */}
+          {/* 4. Motion, Expression & Studio Style Options */}
           <div className="pt-2 border-t border-neutral-200/80 space-y-3">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-900">
               <SlidersHorizontal className="w-3.5 h-3.5 text-neutral-500" />
-              <span>Animation &amp; Captions</span>
+              <span>Performance &amp; Captions</span>
             </div>
 
-            {engineMode === "neural" && (
-              <div className="flex items-center justify-between gap-3">
-                <label htmlFor="avatar-emotion" className="text-xs text-neutral-700">
-                  Facial expression
-                </label>
-                <select
-                  id="avatar-emotion"
-                  value={emotion}
-                  onChange={(e) => setEmotion(e.target.value as AmpixaEmotion)}
-                  className="px-2.5 py-1.5 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-neutral-950"
-                >
-                  <option value="happy">Warm Smile</option>
-                  <option value="neutral">Natural</option>
-                  <option value="surprise">Expressive</option>
-                  <option value="contempt">Calm Serious</option>
-                </select>
+            {engineMode === "cloud" && cloudConfigured && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="cloud-lipsync-model" className="text-xs text-neutral-700">
+                    Cloud model
+                  </label>
+                  <select
+                    id="cloud-lipsync-model"
+                    value={cloudModelId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setCloudModelId(nextId);
+                      const m = CLOUD_LIPSYNC_MODELS.find((item) => item.id === nextId);
+                      if (m) setCloudResolution(m.defaultResolution);
+                    }}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-neutral-950"
+                  >
+                    {CLOUD_LIPSYNC_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="cloud-resolution" className="text-xs text-neutral-700">
+                    Resolution
+                  </label>
+                  <select
+                    id="cloud-resolution"
+                    value={cloudResolution}
+                    onChange={(e) => setCloudResolution(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-neutral-950"
+                  >
+                    {(
+                      CLOUD_LIPSYNC_MODELS.find((m) => m.id === cloudModelId)?.resolutions || [
+                        "480p",
+                        "720p",
+                      ]
+                    ).map((res) => (
+                      <option key={res} value={res}>
+                        {res}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )}
 
+            <div className="flex items-center justify-between gap-3">
+              <label htmlFor="avatar-performance" className="text-xs text-neutral-700">
+                Delivery style
+              </label>
+              <select
+                id="avatar-performance"
+                value={performanceStyle}
+                onChange={(e) => setPerformanceStyle(e.target.value as AvatarPerformanceStyle)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-neutral-950"
+              >
+                <option value="conversational">Conversational</option>
+                <option value="presenter">Keynote Presenter</option>
+                <option value="podcast">Podcast Host</option>
+                <option value="calm">Calm Narrator</option>
+              </select>
+            </div>
+
+            {engineMode === "neural" && (
+              <>
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="avatar-emotion" className="text-xs text-neutral-700">
+                    Facial expression
+                  </label>
+                  <select
+                    id="avatar-emotion"
+                    value={emotion}
+                    onChange={(e) => setEmotion(e.target.value as AmpixaEmotion)}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-neutral-950"
+                  >
+                    <option value="happy">Warm Smile</option>
+                    <option value="neutral">Natural</option>
+                    <option value="surprise">Expressive</option>
+                    <option value="contempt">Calm Serious</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="avatar-grade" className="text-xs text-neutral-700">
+                    Studio tone
+                  </label>
+                  <select
+                    id="avatar-grade"
+                    value={visualGrade}
+                    onChange={(e) => setVisualGrade(e.target.value as StudioVisualGrade)}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-neutral-950"
+                  >
+                    <option value="natural">Natural Studio</option>
+                    <option value="warm">Warm Daylight</option>
+                    <option value="cinema">Editorial Contrast</option>
+                  </select>
+                </div>
+              </>
+            )}
+
             <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-xs text-neutral-700">Natural head sway &amp; breathing</span>
+              <span className="text-xs text-neutral-700">Upper-body breathing &amp; sway</span>
               <input
                 type="checkbox"
                 checked={enableHeadMotion}
@@ -1576,6 +1900,18 @@ export const TalkingAvatarView: React.FC<TalkingAvatarViewProps> = ({
                 className="h-4 w-4 accent-neutral-950 rounded cursor-pointer"
               />
             </label>
+
+            {engineMode === "neural" && enableHeadMotion && (
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-xs text-neutral-700">Speech-sync nods &amp; glances</span>
+                <input
+                  type="checkbox"
+                  checked={enableGestures}
+                  onChange={(e) => setEnableGestures(e.target.checked)}
+                  className="h-4 w-4 accent-neutral-950 rounded cursor-pointer"
+                />
+              </label>
+            )}
 
             {engineMode === "webgl" && (
               <label className="flex items-center justify-between gap-3 cursor-pointer">

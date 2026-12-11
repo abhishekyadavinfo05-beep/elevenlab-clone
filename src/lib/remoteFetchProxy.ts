@@ -48,6 +48,11 @@ export function toProxiedUrl(rawUrl: string): string | null {
 }
 
 function getDirectCdnMirrors(rawUrl: string): string[] {
+  if (rawUrl.startsWith("https://huggingface.co/")) {
+    return [
+      `https://hf-mirror.com/${rawUrl.slice("https://huggingface.co/".length)}`,
+    ];
+  }
   if (!rawUrl.startsWith("https://cdn.jsdelivr.net/npm/")) return [];
   const pkgPath = rawUrl.slice("https://cdn.jsdelivr.net/npm/".length);
   return [

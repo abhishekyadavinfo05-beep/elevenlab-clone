@@ -1,3 +1,4 @@
+import { GoogleGenAI } from '@google/genai';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
@@ -24,6 +25,15 @@ const ALLOWED_GCP_PREFIXES = ['face_landmarker/', 'image_segmenter/'];
 function resolveDevProxyUpstream(reqUrl: string): string | null {
   const parsed = new URL(reqUrl, 'http://localhost');
   const { search } = parsed;
+  let decodedPath = parsed.pathname;
+  try {
+    decodedPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+  if (decodedPath.includes('..') || decodedPath.includes('\\')) {
+    return null;
+  }
   const pathname = parsed.pathname.startsWith('/px/')
     ? parsed.pathname.slice(3)
     : parsed.pathname;
@@ -54,6 +64,271 @@ function resolveDevProxyUpstream(reqUrl: string): string | null {
   return null;
 }
 
+const ALLOWED_MUAPI_LIPSYNC_MODELS = new Set([
+  'infinitetalk-image-to-video',
+  'wan2.2-speech-to-video',
+  'ltx-2.3-lipsync',
+  'kling-lipsync-audio-to-video',
+  'omni-human',
+  'latentsync',
+  'creatify-aurora',
+]);
+
+function isSafeHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readNodeBody(req: IncomingMessage, maxBytes = 32 * 1024 * 1024): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown) {
+  const body = JSON.stringify(payload);
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(body);
+}
+
+async function handleDevMuapiRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  const parsed = new URL(req.url || '/', 'http://localhost');
+  if (!parsed.pathname.startsWith('/api/muapi/')) return false;
+
+  const apiKey = (process.env.MUAPI_API_KEY || '').trim();
+
+  if (parsed.pathname === '/api/muapi/status' && req.method === 'GET') {
+    sendJson(res, 200, { configured: Boolean(apiKey) });
+    return true;
+  }
+
+  if (!apiKey) {
+    sendJson(res, 501, {
+      error: 'Cloud Studio HD requires MUAPI_API_KEY configured on the server.',
+    });
+    return true;
+  }
+
+  try {
+    if (parsed.pathname === '/api/muapi/upload' && req.method === 'POST') {
+      const body = await readNodeBody(req);
+      const headers: Record<string, string> = { 'x-api-key': apiKey };
+      if (typeof req.headers['content-type'] === 'string') {
+        headers['content-type'] = req.headers['content-type'];
+      }
+      const upstream = await fetch('https://api.muapi.ai/api/v1/upload_file', {
+        method: 'POST',
+        headers,
+        body: new Uint8Array(body),
+      });
+      const text = await upstream.text();
+      res.statusCode = upstream.status;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(text);
+      return true;
+    }
+
+    if (parsed.pathname === '/api/muapi/lipsync' && req.method === 'POST') {
+      const raw = await readNodeBody(req, 1024 * 1024);
+      const body = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+      if (typeof body.model !== 'string' || !ALLOWED_MUAPI_LIPSYNC_MODELS.has(body.model)) {
+        sendJson(res, 400, { error: 'Unsupported or missing lipsync model.' });
+        return true;
+      }
+      if (!isSafeHttpsUrl(body.audio_url)) {
+        sendJson(res, 400, { error: 'Valid HTTPS audio_url is required.' });
+        return true;
+      }
+      if (body.image_url !== undefined && !isSafeHttpsUrl(body.image_url)) {
+        sendJson(res, 400, { error: 'image_url must be HTTPS.' });
+        return true;
+      }
+      if (body.video_url !== undefined && !isSafeHttpsUrl(body.video_url)) {
+        sendJson(res, 400, { error: 'video_url must be HTTPS.' });
+        return true;
+      }
+      if (!body.image_url && !body.video_url) {
+        sendJson(res, 400, { error: 'Either image_url or video_url is required.' });
+        return true;
+      }
+      const forwardPayload: Record<string, unknown> = { audio_url: body.audio_url };
+      if (body.image_url) forwardPayload.image_url = body.image_url;
+      if (body.video_url) forwardPayload.video_url = body.video_url;
+      if (typeof body.prompt === 'string' && body.prompt.trim()) {
+        forwardPayload.prompt = body.prompt.trim().slice(0, 600);
+      }
+      if (
+        typeof body.resolution === 'string' &&
+        ['480p', '720p', '1080p'].includes(body.resolution)
+      ) {
+        forwardPayload.resolution = body.resolution;
+      }
+      const upstream = await fetch(`https://api.muapi.ai/api/v1/${body.model}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+        },
+        body: JSON.stringify(forwardPayload),
+      });
+      const text = await upstream.text();
+      res.statusCode = upstream.status;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(text);
+      return true;
+    }
+
+    const match = parsed.pathname.match(/^\/api\/muapi\/result\/([a-zA-Z0-9_-]{4,128})$/);
+    if (match && req.method === 'GET') {
+      const upstream = await fetch(
+        `https://api.muapi.ai/api/v1/predictions/${encodeURIComponent(match[1])}/result`,
+        {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+          },
+        },
+      );
+      const text = await upstream.text();
+      res.statusCode = upstream.status;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(text);
+      return true;
+    }
+
+    sendJson(res, 404, { error: 'Unknown MuAPI endpoint' });
+    return true;
+  } catch (err) {
+    sendJson(res, 502, {
+      error: err instanceof Error ? err.message : 'MuAPI proxy error',
+    });
+    return true;
+  }
+}
+
+async function handleDevAiDirectorRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  const parsed = new URL(req.url || '/', 'http://localhost');
+  if (parsed.pathname !== '/api/ai/director' || req.method !== 'POST') {
+    return false;
+  }
+
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!geminiKey) {
+    sendJson(res, 200, {
+      error: 'GEMINI_API_KEY is not configured on this server.',
+      fallback: true,
+    });
+    return true;
+  }
+
+  try {
+    const raw = await readNodeBody(req, 64 * 1024);
+    const body = JSON.parse(raw.toString('utf8')) as {
+      topic?: unknown;
+      language?: unknown;
+      persona?: unknown;
+      tone?: unknown;
+    };
+
+    const topic = typeof body.topic === 'string' ? body.topic.trim().slice(0, 320) : '';
+    const language = typeof body.language === 'string' ? body.language.trim().slice(0, 60) : 'Hinglish';
+    const persona = typeof body.persona === 'string' ? body.persona.trim().slice(0, 120) : 'Creator Host';
+    const tone = typeof body.tone === 'string' ? body.tone.trim().slice(0, 60) : 'Conversational';
+
+    if (!topic) {
+      sendJson(res, 400, { error: 'Please describe a topic or goal for your avatar script.' });
+      return true;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey: geminiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Write a short, high-engagement talking avatar presenter script (2-4 spoken sentences, roughly 25-55 words total) for a ${persona} speaking in ${language} with a ${tone} delivery about: "${topic}".
+You may naturally include at most one vocal cue tag like <breath> or <laugh> where it feels natural.
+Respond strictly as valid JSON with keys:
+- "script": string (only the spoken presenter lines, no stage directions)
+- "hookTitle": string (3-5 word take title)
+- "recommendedStyle": one of "conversational" | "presenter" | "podcast" | "calm"
+- "recommendedExpression": one of "happy" | "neutral" | "surprise" | "contempt"`,
+      config: {
+        responseMimeType: 'application/json',
+        temperature: 0.75,
+      },
+    });
+
+    const rawText = (response.text || '').trim();
+    const cleanedJson = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```$/i, '')
+      .trim();
+    const parsedOut = JSON.parse(cleanedJson) as Record<string, unknown>;
+    sendJson(res, 200, {
+      script: typeof parsedOut.script === 'string' ? parsedOut.script.trim() : '',
+      hookTitle: typeof parsedOut.hookTitle === 'string' ? parsedOut.hookTitle.trim() : 'AI Studio Script',
+      recommendedStyle:
+        typeof parsedOut.recommendedStyle === 'string' ? parsedOut.recommendedStyle : 'conversational',
+      recommendedExpression:
+        typeof parsedOut.recommendedExpression === 'string' ? parsedOut.recommendedExpression : 'happy',
+      provider: 'gemini-4-hydrogen',
+    });
+    return true;
+  } catch (err) {
+    sendJson(res, 200, {
+      fallback: true,
+      error: err instanceof Error ? err.message : 'AI script generation fallback',
+    });
+    return true;
+  }
+}
+
 function attachDevEdgeProxy(middlewares: {
   use: (
     handler: (
@@ -65,6 +340,12 @@ function attachDevEdgeProxy(middlewares: {
 }) {
   middlewares.use(async (req, res, next) => {
     const reqUrl = req.url || '';
+    if (await handleDevAiDirectorRoute(req, res)) {
+      return;
+    }
+    if (await handleDevMuapiRoute(req, res)) {
+      return;
+    }
     const upstreamUrl = resolveDevProxyUpstream(reqUrl);
     if (!upstreamUrl) {
       next();
@@ -106,10 +387,12 @@ function attachDevEdgeProxy(middlewares: {
       });
 
       const lowerPath = reqUrl.split('?')[0].toLowerCase();
-      const isTextAsset =
+      const upstreamLen = Number(upstreamRes.headers.get('content-length') || 0);
+      const shouldBufferAsset =
         lowerPath.endsWith('.mjs') ||
         lowerPath.endsWith('.js') ||
-        lowerPath.endsWith('.json');
+        lowerPath.endsWith('.json') ||
+        (lowerPath.endsWith('.wasm') && (upstreamLen === 0 || upstreamLen <= 28 * 1024 * 1024));
 
       res.statusCode = upstreamRes.status;
 
@@ -124,7 +407,7 @@ function attachDevEdgeProxy(middlewares: {
         if (ct) res.setHeader('Content-Type', ct);
       }
 
-      if (isTextAsset && upstreamRes.ok && req.method === 'GET') {
+      if (shouldBufferAsset && upstreamRes.ok && req.method === 'GET') {
         const buf = Buffer.from(await upstreamRes.arrayBuffer());
         res.setHeader('Content-Length', String(buf.length));
         res.setHeader('Cache-Control', 'public, max-age=3600');

@@ -131,6 +131,7 @@ export interface AvatarCalibration {
 export type ActiveNavSection =
   | "tts"
   | "sts"
+  | "avatar_maker"
   | "avatar"
   | "voices"
   | "clone"

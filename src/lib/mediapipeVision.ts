@@ -94,41 +94,22 @@ async function initMediaPipeVision() {
           FaceLandmarker.createFromOptions(vision, {
             baseOptions: {
               modelAssetPath: faceModelUrl,
-              delegate: "GPU",
+              delegate: "CPU",
             },
             runningMode: "IMAGE",
             numFaces: 1,
             minFaceDetectionConfidence: 0.35,
             minFacePresenceConfidence: 0.35,
-          }).catch(() =>
-            FaceLandmarker.createFromOptions(vision, {
-              baseOptions: {
-                modelAssetPath: faceModelUrl,
-                delegate: "CPU",
-              },
-              runningMode: "IMAGE",
-              numFaces: 1,
-            }).catch(() => null)
-          ),
+          }).catch(() => null),
           ImageSegmenter.createFromOptions(vision, {
             baseOptions: {
               modelAssetPath: segModelUrl,
-              delegate: "GPU",
+              delegate: "CPU",
             },
             runningMode: "IMAGE",
             outputCategoryMask: false,
             outputConfidenceMasks: true,
-          }).catch(() =>
-            ImageSegmenter.createFromOptions(vision, {
-              baseOptions: {
-                modelAssetPath: segModelUrl,
-                delegate: "CPU",
-              },
-              runningMode: "IMAGE",
-              outputCategoryMask: false,
-              outputConfidenceMasks: true,
-            }).catch(() => null)
-          ),
+          }).catch(() => null),
         ]);
 
         return { faceLandmarker, imageSegmenter };

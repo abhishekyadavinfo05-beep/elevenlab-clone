@@ -251,7 +251,8 @@ class WebAvatar:
                  is_image_flag=True, x_s_info=info["x_s_info_lst"][0], d0=None, ch_info=kw["ch_info"],
                  overall_ctrl_info=ctrl)
         ms.set_Nd(n)
-        gest = gesture_offsets(list(gestures or []), len(motion))
+        raw_gestures = gestures.to_py() if hasattr(gestures, "to_py") else list(gestures or [])
+        gest = gesture_offsets([dict(g) for g in raw_gestures], len(motion))
         kp = [ms(info["x_s_info_lst"][0], motion[i], **gest[i]) for i in range(len(motion))]
         kp_s = np.concatenate([k[0] for k in kp]).astype(np.float32)
         kp_d = np.concatenate([k[1] for k in kp]).astype(np.float32)

@@ -35,6 +35,21 @@ export type AmpixaEmotion =
   | "disgust"
   | "fear";
 
+export type AvatarPerformanceStyle =
+  | "conversational"
+  | "presenter"
+  | "podcast"
+  | "calm";
+
+export type StudioVisualGrade = "natural" | "warm" | "cinema";
+
+interface GestureCue {
+  t: number;
+  type: "nod" | "double_nod" | "tilt" | "look_left" | "look_right" | "look_up";
+  dur: number;
+  amp: number;
+}
+
 export interface AmpixaProgress {
   stage: "checking" | "downloading" | "initializing" | "analyzing" | "planning" | "rendering";
   statusText: string;
@@ -214,6 +229,136 @@ function pasteBack(
   }
 }
 
+/**
+ * Computes speech-prosody dB RMS envelope at 25 fps plus automatic conversational head gestures
+ * (nods on stressed syllables, subtle tilts & glances at phrase endings) for gestures.py.
+ */
+function analyzeProsodyAndGestures(
+  mono16k: Float32Array,
+  style: AvatarPerformanceStyle,
+  enabled: boolean
+): { energyEnv: Float32Array; gestures: GestureCue[] } {
+  const hop = Math.floor(SR / FPS); // 640 samples per frame at 16kHz
+  const win = 2 * hop;
+  const totalFrames = Math.max(1, Math.ceil(mono16k.length / hop));
+  const db = new Float32Array(totalFrames);
+  const rmsArr = new Float32Array(totalFrames);
+
+  let maxRms = 1e-6;
+  for (let i = 0; i < totalFrames; i++) {
+    const start = i * hop;
+    const end = Math.min(mono16k.length, start + win);
+    let sumSq = 0;
+    for (let s = start; s < end; s++) {
+      const v = mono16k[s];
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+    rmsArr[i] = rms;
+    if (rms > maxRms) maxRms = rms;
+  }
+
+  // Smooth RMS energy into [0, 1] for organic breathing/shoulder micro-lift
+  const energyEnv = new Float32Array(totalFrames);
+  let ema = 0;
+  for (let i = 0; i < totalFrames; i++) {
+    const norm = Math.min(1, rmsArr[i] / Math.max(0.02, maxRms * 0.72));
+    ema = ema * 0.78 + norm * 0.22;
+    energyEnv[i] = ema;
+    db[i] = 20 * Math.log10(Math.max(rmsArr[i], 1e-6) / maxRms);
+  }
+
+  if (!enabled || totalFrames < 15) {
+    return { energyEnv, gestures: [] };
+  }
+
+  const sortedDb = Array.from(db).sort((a, b) => a - b);
+  const medianDb = sortedDb[Math.floor(sortedDb.length * 0.5)] ?? -24;
+
+  const styleConfig: Record<
+    AvatarPerformanceStyle,
+    { strength: number; minPeakDbOffset: number; spacingSec: number; phraseEnable: boolean }
+  > = {
+    conversational: { strength: 1.0, minPeakDbOffset: 5.5, spacingSec: 1.25, phraseEnable: true },
+    presenter: { strength: 1.25, minPeakDbOffset: 4.8, spacingSec: 1.05, phraseEnable: true },
+    podcast: { strength: 1.1, minPeakDbOffset: 5.2, spacingSec: 1.15, phraseEnable: true },
+    calm: { strength: 0.55, minPeakDbOffset: 7.0, spacingSec: 1.85, phraseEnable: false },
+  };
+  const cfg = styleConfig[style];
+
+  // Pseudo-random deterministic helper
+  let seed = 1337;
+  const nextRand = (min: number, max: number) => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return min + (seed / 0xffffffff) * (max - min);
+  };
+
+  const peaks: number[] = [];
+  for (let i = 2; i < totalFrames - 2; i++) {
+    const v = db[i];
+    if (
+      v >= db[i - 2] &&
+      v >= db[i - 1] &&
+      v >= db[i + 1] &&
+      v >= db[i + 2] &&
+      v > medianDb + cfg.minPeakDbOffset
+    ) {
+      peaks.push(i);
+    }
+  }
+  peaks.sort((a, b) => db[b] - db[a]);
+
+  const gestures: GestureCue[] = [];
+  peaks.forEach((idx, rank) => {
+    if (rank % 2 !== 0) return;
+    const t = idx / FPS;
+    if (gestures.every((g) => Math.abs(t - g.t - 0.14) >= cfg.spacingSec)) {
+      const useDouble = style === "presenter" && rank % 6 === 0;
+      gestures.push({
+        t: Math.max(0, t - 0.14),
+        type: useDouble ? "double_nod" : "nod",
+        dur: useDouble ? nextRand(0.68, 0.85) : nextRand(0.45, 0.62),
+        amp: cfg.strength * nextRand(2.6, 4.4),
+      });
+    }
+  });
+
+  if (cfg.phraseEnable) {
+    let silentRun = 0;
+    let lastPhraseT = -10;
+    const phraseChoices: Array<GestureCue["type"]> =
+      style === "podcast"
+        ? ["tilt", "look_right", "look_left", "nod"]
+        : ["tilt", "nod", "look_up", "look_right"];
+
+    for (let i = 0; i < totalFrames; i++) {
+      const speaking = db[i] > medianDb - 3;
+      silentRun = speaking ? 0 : silentRun + 1;
+      if (silentRun === 8 && i > 25 && i / FPS - lastPhraseT > 2.4) {
+        let recentSpeech = 0;
+        const winStart = Math.max(0, i - 20);
+        const winEnd = Math.max(winStart + 1, i - 7);
+        for (let k = winStart; k < winEnd; k++) {
+          if (db[k] > medianDb - 3) recentSpeech++;
+        }
+        if (recentSpeech / (winEnd - winStart) > 0.58) {
+          lastPhraseT = i / FPS;
+          const choice = phraseChoices[Math.floor(nextRand(0, phraseChoices.length))];
+          gestures.push({
+            t: Math.max(0, lastPhraseT - 0.45),
+            type: choice,
+            dur: nextRand(0.75, 1.05),
+            amp: cfg.strength * nextRand(2.0, 3.8),
+          });
+        }
+      }
+    }
+  }
+
+  gestures.sort((a, b) => a.t - b.t);
+  return { energyEnv, gestures };
+}
+
 function drawCaptionOverlay(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -259,6 +404,41 @@ function drawCaptionOverlay(
     ctx.fillText(line, width / 2, startY + i * lineHeight);
   });
   ctx.shadowBlur = 0;
+}
+
+function applyStudioColorAndVignette(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  grade: StudioVisualGrade
+) {
+  if (grade === "warm") {
+    ctx.save();
+    ctx.globalCompositeOperation = "soft-light";
+    ctx.fillStyle = "rgba(255, 198, 138, 0.14)";
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  } else if (grade === "cinema") {
+    ctx.save();
+    ctx.globalCompositeOperation = "soft-light";
+    ctx.fillStyle = "rgba(32, 46, 72, 0.16)";
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+
+  // Subtle studio rim vignette keeps eyes focused on the speaker
+  const rad = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.42,
+    Math.min(width, height) * 0.34,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.78
+  );
+  rad.addColorStop(0, "rgba(0,0,0,0)");
+  rad.addColorStop(1, grade === "cinema" ? "rgba(0,0,0,0.24)" : "rgba(0,0,0,0.11)");
+  ctx.fillStyle = rad;
+  ctx.fillRect(0, 0, width, height);
 }
 
 async function encodeAudioTracks(enc: AudioEncoder, buf: AudioBuffer) {
@@ -731,6 +911,9 @@ export class AmpixaTalkingHeadEngine {
     audioBuffer: AudioBuffer;
     emotion?: AmpixaEmotion | null;
     headMotion?: boolean;
+    performanceStyle?: AvatarPerformanceStyle;
+    enableGestures?: boolean;
+    visualGrade?: StudioVisualGrade;
     captions?: CaptionChunk[];
     previewCanvas?: HTMLCanvasElement | null;
     abortSignal?: AbortSignal;
@@ -738,7 +921,17 @@ export class AmpixaTalkingHeadEngine {
     if (!this.avatar || !this.wa || !this.photo || !this.maps) {
       throw new Error("Portrait is not registered.");
     }
-    const { audioBuffer, emotion = "happy", headMotion = true, captions = [], previewCanvas, abortSignal } = params;
+    const {
+      audioBuffer,
+      emotion = "happy",
+      headMotion = true,
+      performanceStyle = "conversational",
+      enableGestures = true,
+      visualGrade = "natural",
+      captions = [],
+      previewCanvas,
+      abortSignal,
+    } = params;
 
     if (abortSignal?.aborted) throw new Error("Video generation cancelled.");
 
@@ -751,15 +944,22 @@ export class AmpixaTalkingHeadEngine {
     const { original, mono16k } = await this.decodeAudio(audioBuffer);
     if (abortSignal?.aborted) throw new Error("Video generation cancelled.");
 
+    const { energyEnv, gestures } = analyzeProsodyAndGestures(
+      mono16k,
+      performanceStyle,
+      headMotion && enableGestures
+    );
+
     const wav = this.wa.array(mono16k, "float32", [mono16k.length]);
     let plan: { n: number; kp_s: Float32Array; kp_d: Float32Array };
     try {
       const kwargs: Record<string, unknown> = {
         wav,
-        head_motion: headMotion ? 1.0 : 0.0,
+        head_motion: headMotion ? (performanceStyle === "calm" ? 0.65 : 1.08) : 0.0,
         seed: 1,
       };
       if (emotion != null) kwargs.emotion = emotion;
+      if (gestures.length > 0) kwargs.gestures = gestures;
       plan = await this.avatar.plan.callPromisingKwargs(kwargs);
     } finally {
       wav.destroy();
@@ -775,6 +975,11 @@ export class AmpixaTalkingHeadEngine {
       frame[4 * i + 2] = rgb[j + 2];
       frame[4 * i + 3] = 255;
     }
+
+    const rawCanvas = document.createElement("canvas");
+    rawCanvas.width = W;
+    rawCanvas.height = H;
+    const rawCtx = rawCanvas.getContext("2d")!;
 
     const renderCanvas = document.createElement("canvas");
     renderCanvas.width = W;
@@ -794,6 +999,15 @@ export class AmpixaTalkingHeadEngine {
     const ort = this.ort!;
     const kpS = plan.kp_s;
     const kpD = plan.kp_d;
+
+    const motionAmp =
+      !headMotion
+        ? 0
+        : performanceStyle === "calm"
+          ? 0.5
+          : performanceStyle === "presenter"
+            ? 1.15
+            : 1.0;
 
     try {
       for (let i = 0; i < plan.n; i++) {
@@ -819,10 +1033,34 @@ export class AmpixaTalkingHeadEngine {
             : await dOut.img.getData(true);
         pasteBack(frame, rgb, W, imgData, this.maps);
         dOut.img.dispose();
-        renderCtx.putImageData(frameImageData, 0, 0);
+
+        // Draw pasted frame to rawCanvas, then composite with organic chest breathing & subtle upper-body sway
+        rawCtx.putImageData(frameImageData, 0, 0);
+
+        const tSec = i / FPS;
+        if (motionAmp > 0) {
+          const energy = energyEnv[Math.min(i, energyEnv.length - 1)] || 0;
+          const breathWave = 0.5 + 0.5 * Math.sin(tSec * 2.05);
+          const scale = 1.032 + breathWave * 0.008 * motionAmp + energy * 0.007 * motionAmp;
+          const shiftX =
+            (Math.sin(tSec * 0.72) * 2.4 + Math.cos(tSec * 0.37) * 1.1) * motionAmp;
+          const shiftY =
+            (-breathWave * 2.4 - energy * 1.8) * motionAmp;
+          const torsoTilt = Math.sin(tSec * 0.55) * 0.0048 * motionAmp;
+
+          renderCtx.save();
+          renderCtx.translate(W * 0.5 + shiftX, H * 0.76 + shiftY);
+          renderCtx.rotate(torsoTilt);
+          renderCtx.scale(scale, scale);
+          renderCtx.drawImage(rawCanvas, -W * 0.5, -H * 0.76);
+          renderCtx.restore();
+        } else {
+          renderCtx.drawImage(rawCanvas, 0, 0);
+        }
+
+        applyStudioColorAndVignette(renderCtx, W, H, visualGrade);
 
         if (captions.length > 0) {
-          const tSec = i / FPS;
           const activeCap = captions.find((c) => tSec >= c.start && tSec <= c.end)?.text;
           drawCaptionOverlay(renderCtx, W, H, activeCap);
         }
@@ -1013,4 +1251,50 @@ export async function prepareCroppedPortraitBlob(
       "image/png"
     );
   });
+}
+
+/**
+ * Extracts a clean still portrait PNG URL from an uploaded presenter video clip
+ * so users can drop either a photo or short clip into Talking Avatar.
+ */
+export async function extractFrameUrlFromVideoFile(videoFile: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(videoFile);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.src = objectUrl;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadeddata = () => resolve();
+      video.onerror = () => reject(new Error("Could not read uploaded video file."));
+    });
+    const seekTime = Math.min(0.6, (video.duration || 1) * 0.2);
+    if (seekTime > 0.05) {
+      video.currentTime = seekTime;
+      await new Promise<void>((resolve) => {
+        video.onseeked = () => resolve();
+        window.setTimeout(resolve, 400);
+      });
+    }
+
+    const w = Math.max(2, video.videoWidth || 720);
+    const h = Math.max(2, video.videoHeight || 720);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(video, 0, 0, w, h);
+
+    const frameBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Could not capture video frame."))),
+        "image/png"
+      );
+    });
+    return URL.createObjectURL(frameBlob);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }

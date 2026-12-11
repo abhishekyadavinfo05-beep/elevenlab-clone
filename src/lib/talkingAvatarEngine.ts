@@ -34,9 +34,9 @@ export interface RenderedTalkingVideo {
 }
 
 const ASPECT_DIMENSIONS: Record<VideoAspectRatio, { width: number; height: number }> = {
-  "1:1": { width: 864, height: 864 },
-  "9:16": { width: 720, height: 1280 },
-  "16:9": { width: 1280, height: 720 },
+  "1:1": { width: 640, height: 640 },
+  "9:16": { width: 540, height: 960 },
+  "16:9": { width: 960, height: 540 },
 };
 
 export function getAspectDimensions(aspect: VideoAspectRatio): { width: number; height: number } {
@@ -385,7 +385,8 @@ export async function renderTalkingAvatarVideo(params: {
           useManualOverride: params.useManualOverride,
         });
 
-  const fps = 30;
+  const fps = 25;
+  const frameIntervalMs = Math.round(1000 / fps);
   const envelope = analyzeSpeechEnvelope(params.audioBuffer, fps);
   const captions = params.showCaptions
     ? buildCaptionChunks(params.scriptText, params.audioBuffer.duration)
@@ -394,12 +395,12 @@ export async function renderTalkingAvatarVideo(params: {
   const glRenderer = new WebGLAvatarRenderer(width, height);
   glRenderer.uploadRig(rig);
 
-  // Dedicated opaque in-DOM canvas prevents display:none / occlusion black frames
+  // Dedicated fresh in-DOM export canvas (never reset/re-painted by React re-renders and not z-index:-1 culled)
   const exportCanvas = document.createElement("canvas");
   exportCanvas.width = width;
   exportCanvas.height = height;
   exportCanvas.style.cssText =
-    "position:fixed;bottom:0;right:0;width:4px;height:4px;opacity:0.01;pointer-events:none;z-index:-1;";
+    "position:fixed;bottom:0;right:0;width:64px;height:64px;opacity:0.02;pointer-events:none;";
   document.body.appendChild(exportCanvas);
 
   const exportCtx = exportCanvas.getContext("2d", { alpha: false });
@@ -410,8 +411,10 @@ export async function renderTalkingAvatarVideo(params: {
   }
 
   const previewCanvas = params.previewCanvas;
-  previewCanvas.width = width;
-  previewCanvas.height = height;
+  if (previewCanvas.width !== width || previewCanvas.height !== height) {
+    previewCanvas.width = width;
+    previewCanvas.height = height;
+  }
   const previewCtx = previewCanvas.getContext("2d");
 
   if (typeof exportCanvas.captureStream !== "function") {
@@ -420,7 +423,24 @@ export async function renderTalkingAvatarVideo(params: {
     throw new Error("Canvas stream recording is unavailable in this browser.");
   }
 
+  // Draw the initial frame before opening captureStream so track starts with valid pixels
+  glRenderer.renderFrame({
+    targetCtx: exportCtx,
+    rig,
+    metrics: envelope[0] || IDLE_VISEME_METRICS,
+    enableHeadMotion: params.enableHeadMotion,
+    enableBlinks: params.enableBlinks,
+    captionLine: captions[0]?.text,
+  });
+  if (previewCtx) {
+    previewCtx.drawImage(exportCanvas, 0, 0);
+  }
+
   const canvasStream = exportCanvas.captureStream(fps);
+  const videoTrack = canvasStream.getVideoTracks()[0] as
+    | (MediaStreamTrack & { requestFrame?: () => void })
+    | undefined;
+
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -440,7 +460,7 @@ export async function renderTalkingAvatarVideo(params: {
   const { mimeType, extension } = pickSupportedVideoMimeType();
   const recorder = new MediaRecorder(combinedStream, {
     mimeType,
-    videoBitsPerSecond: 5_000_000,
+    videoBitsPerSecond: 3_500_000,
     audioBitsPerSecond: 128_000,
   });
 
@@ -450,19 +470,40 @@ export async function renderTalkingAvatarVideo(params: {
   };
 
   return new Promise<RenderedTalkingVideo>((resolve, reject) => {
-    let rafId = 0;
-    let intervalId = 0;
+    let timerId = 0;
     let finished = false;
+    let stopping = false;
     const duration = params.audioBuffer.duration;
+    const startWallMs = performance.now() + 80;
     const startAudioTime = audioCtx.currentTime + 0.08;
 
     const cleanup = () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (intervalId) window.clearInterval(intervalId);
+      if (timerId) window.clearTimeout(timerId);
       combinedStream.getTracks().forEach((t) => t.stop());
       audioCtx.close().catch(() => {});
       glRenderer.dispose();
       exportCanvas.remove();
+    };
+
+    const stopRecordingSafely = () => {
+      if (stopping || finished) return;
+      stopping = true;
+      if (timerId) {
+        window.clearTimeout(timerId);
+        timerId = 0;
+      }
+      if (recorder.state === "recording") {
+        try {
+          recorder.requestData();
+        } catch {
+          // ignore if unsupported
+        }
+        window.setTimeout(() => {
+          if (!finished && recorder.state === "recording") {
+            recorder.stop();
+          }
+        }, 120);
+      }
     };
 
     const handleAbort = () => {
@@ -500,6 +541,10 @@ export async function renderTalkingAvatarVideo(params: {
       finished = true;
       cleanup();
       const blob = new Blob(chunks, { type: mimeType });
+      if (blob.size === 0) {
+        reject(new Error("Rendered video was empty. Please try exporting again."));
+        return;
+      }
       const url = URL.createObjectURL(blob);
       resolve({
         blob,
@@ -510,9 +555,11 @@ export async function renderTalkingAvatarVideo(params: {
       });
     };
 
-    const renderOneFrame = () => {
-      if (finished) return;
-      const elapsed = Math.max(0, audioCtx.currentTime - startAudioTime);
+    let mirroredFrame = 0;
+    const tickFrame = () => {
+      if (finished || stopping) return;
+      const frameStartMs = performance.now();
+      const elapsed = Math.max(0, (frameStartMs - startWallMs) / 1000);
       const frameIndex = Math.min(envelope.length - 1, Math.floor(elapsed * fps));
       const metrics = envelope[frameIndex] || envelope[0] || IDLE_VISEME_METRICS;
       const activeCaption = captions.find((c) => elapsed >= c.start && elapsed <= c.end)?.text;
@@ -525,8 +572,10 @@ export async function renderTalkingAvatarVideo(params: {
         enableBlinks: params.enableBlinks,
         captionLine: activeCaption,
       });
+      videoTrack?.requestFrame?.();
 
-      if (previewCtx) {
+      mirroredFrame++;
+      if (previewCtx && mirroredFrame % 2 === 1) {
         previewCtx.drawImage(exportCanvas, 0, 0);
       }
 
@@ -536,44 +585,22 @@ export async function renderTalkingAvatarVideo(params: {
         duration
       );
 
-      if (elapsed >= duration + 0.14) {
-        if (recorder.state === "recording") {
-          recorder.stop();
-        }
+      if (elapsed >= duration + 0.18) {
+        stopRecordingSafely();
+        return;
       }
-    };
 
-    const drawLoop = () => {
-      if (finished) return;
-      renderOneFrame();
-      rafId = requestAnimationFrame(drawLoop);
+      const workMs = performance.now() - frameStartMs;
+      const delayMs = Math.max(8, frameIntervalMs - workMs);
+      timerId = window.setTimeout(tickFrame, delayMs);
     };
-
-    // Draw initial frame before starting recorder
-    glRenderer.renderFrame({
-      targetCtx: exportCtx,
-      rig,
-      metrics: envelope[0] || IDLE_VISEME_METRICS,
-      enableHeadMotion: params.enableHeadMotion,
-      enableBlinks: params.enableBlinks,
-      captionLine: captions[0]?.text,
-    });
-    if (previewCtx) {
-      previewCtx.drawImage(exportCanvas, 0, 0);
-    }
 
     recorder.start(250);
     source.start(startAudioTime);
     source.onended = () => {
-      setTimeout(() => {
-        if (!finished && recorder.state === "recording") {
-          recorder.stop();
-        }
-      }, 160);
+      window.setTimeout(stopRecordingSafely, 180);
     };
-    // Run both RAF and 33ms timer so background tabs still push frames
-    intervalId = window.setInterval(renderOneFrame, 33);
-    rafId = requestAnimationFrame(drawLoop);
+    timerId = window.setTimeout(tickFrame, 16);
   });
 }
 

@@ -7,6 +7,7 @@ import {
   Menu,
   Mic2,
   Sliders,
+  Sparkles,
   Users,
   Video,
   X,
@@ -44,7 +45,8 @@ import { SpeechToSpeechView } from "./components/SpeechToSpeechView";
 import { DialogueStudioView } from "./components/DialogueStudioView";
 import { VoicesLibraryView } from "./components/VoicesLibraryView";
 import { HistoryView } from "./components/HistoryView";
-import { TalkingAvatarView } from "./components/TalkingAvatarView";
+import { IncomingAvatarHandoff, TalkingAvatarView } from "./components/TalkingAvatarView";
+import { AvatarMakerView } from "./components/AvatarMakerView";
 
 const DEFAULT_SETTINGS: VoiceSettings = {
   stability: 0.5,
@@ -64,6 +66,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: "tts", label: "Text to Speech", icon: AudioLines },
       { id: "sts", label: "Voice Changer", icon: Mic2 },
+      { id: "avatar_maker", label: "Avatar Maker", icon: Sparkles },
       { id: "avatar", label: "Talking Avatar", icon: Video },
       { id: "dialogue", label: "Studio Dialogue", icon: Users },
     ],
@@ -85,6 +88,7 @@ const NAV_GROUPS: Array<{
 const SECTION_TITLES: Record<ActiveNavSection, string> = {
   tts: "Text to Speech",
   sts: "Voice Changer",
+  avatar_maker: "AI Avatar Maker",
   avatar: "Talking Avatar",
   dialogue: "Studio Dialogue",
   voices: "Voice Library",
@@ -120,6 +124,7 @@ export default function App() {
 
   // Voice preview state
   const [loadingPreviewVoiceId, setLoadingPreviewVoiceId] = useState<string | null>(null);
+  const [incomingAvatar, setIncomingAvatar] = useState<IncomingAvatarHandoff | null>(null);
   const [engineStatus, setEngineStatus] = useState<EngineLoadStatus>({
     state: "idle",
     progress: 0,
@@ -603,6 +608,22 @@ export default function App() {
             />
           )}
 
+          {activeNav === "avatar_maker" && (
+            <AvatarMakerView
+              onSendToTalkingAvatar={(payload) => {
+                setIncomingAvatar({
+                  url: payload.avatarUrl,
+                  name: payload.avatarName,
+                  script: payload.script,
+                  style: payload.recommendedStyle,
+                  emotion: payload.recommendedExpression,
+                  nonce: Date.now(),
+                });
+                setActiveNav("avatar");
+              }}
+            />
+          )}
+
           {activeNav === "avatar" && (
             <TalkingAvatarView
               selectedVoice={selectedVoice}
@@ -613,6 +634,8 @@ export default function App() {
               onPreviewVoice={handlePreviewVoice}
               previewingVoiceId={previewingVoiceId}
               loadingPreviewVoiceId={loadingPreviewVoiceId}
+              incomingAvatar={incomingAvatar}
+              onOpenAvatarMaker={() => setActiveNav("avatar_maker")}
             />
           )}
 
