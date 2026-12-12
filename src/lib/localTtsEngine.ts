@@ -274,6 +274,59 @@ function splitIntoSpeakableChunks(text: string): string[] {
   return chunks;
 }
 
+function decodeWavBase64ToFloat32(
+  audioBase64: string,
+  fallbackSampleRate = 24000
+): { samples: Float32Array; sampleRate: number } {
+  const binary = atob(audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  if (bytes.length < 44) {
+    throw new Error("Invalid WAV response from server.");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sampleRate = view.getUint32(24, true) || fallbackSampleRate;
+  const dataLen = bytes.length - 44;
+  const numSamples = Math.floor(dataLen / 2);
+  const samples = new Float32Array(numSamples);
+  for (let i = 0; i < numSamples; i++) {
+    samples[i] = view.getInt16(44 + i * 2, true) / 0x8000;
+  }
+  return { samples, sampleRate };
+}
+
+async function tryServerNeuralTts(
+  chunks: string[],
+  voiceId: KokoroVoiceId,
+  speed: number
+): Promise<{ samples: Float32Array; sampleRate: number } | null> {
+  if (typeof window === "undefined" || typeof fetch !== "function") return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const res = await fetch("/api/tts/synthesize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chunks, voiceId, speed }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      audioBase64?: string;
+      sampleRate?: number;
+      fallback?: boolean;
+    };
+    if (data.fallback || !data.audioBase64) return null;
+    return decodeWavBase64ToFloat32(data.audioBase64, data.sampleRate || 24000);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function synthesizeRawFloat32(params: {
   text: string;
   voiceId: KokoroVoiceId;
@@ -291,39 +344,60 @@ export async function synthesizeRawFloat32(params: {
   }
 
   const speed = Math.max(0.7, Math.min(1.4, params.speed ?? 1.0));
-  let rawSegments: Float32Array[];
+  let merged: Float32Array | null = null;
   let sampleRate = 24000;
 
-  try {
-    const workerOut = await callWorker<{ segments: Float32Array[]; sampleRate: number }>({
-      type: "synthesize",
-      chunks,
-      voiceId: params.voiceId,
-      speed,
-    });
-    rawSegments = workerOut.segments;
-    sampleRate = workerOut.sampleRate;
-  } catch (err) {
-    if (err instanceof Error && err.message === "WORKER_UNAVAILABLE") {
-      const tts = await ensureMainThreadTtsLoaded();
-      rawSegments = [];
-      for (const chunk of chunks) {
-        const raw = await tts.generate(chunk, {
-          voice: params.voiceId,
-          speed,
-        });
-        sampleRate = raw.sampling_rate || 24000;
-        rawSegments.push(raw.audio);
-      }
-    } else {
-      throw err;
-    }
-  }
+  // Fast path: native server neural synthesis (~1-3s, zero browser model download on mobile/new tab)
+  const prevStatus = currentStatus;
+  emitStatus({
+    state: prevStatus.state === "ready" ? "ready" : "loading",
+    progress: prevStatus.state === "ready" ? 100 : 35,
+    message: "Generating studio voice...",
+    synthesizing: true,
+  });
 
-  const merged =
-    rawSegments.length === 1
-      ? rawSegments[0]
-      : concatAudioSegments(rawSegments, sampleRate, 150);
+  const serverOut = await tryServerNeuralTts(chunks, params.voiceId, speed);
+  if (serverOut) {
+    merged = serverOut.samples;
+    sampleRate = serverOut.sampleRate;
+    emitStatus({
+      state: "ready",
+      progress: 100,
+      message: "Voice engine ready",
+      synthesizing: false,
+    });
+  } else {
+    let rawSegments: Float32Array[];
+    try {
+      const workerOut = await callWorker<{ segments: Float32Array[]; sampleRate: number }>({
+        type: "synthesize",
+        chunks,
+        voiceId: params.voiceId,
+        speed,
+      });
+      rawSegments = workerOut.segments;
+      sampleRate = workerOut.sampleRate;
+    } catch (err) {
+      if (err instanceof Error && err.message === "WORKER_UNAVAILABLE") {
+        const tts = await ensureMainThreadTtsLoaded();
+        rawSegments = [];
+        for (const chunk of chunks) {
+          const raw = await tts.generate(chunk, {
+            voice: params.voiceId,
+            speed,
+          });
+          sampleRate = raw.sampling_rate || 24000;
+          rawSegments.push(raw.audio);
+        }
+      } else {
+        throw err;
+      }
+    }
+    merged =
+      rawSegments.length === 1
+        ? rawSegments[0]
+        : concatAudioSegments(rawSegments, sampleRate, 150);
+  }
 
   const shaped = await applyVocalDsp(merged, sampleRate, {
     pitchSemitones: params.pitchSemitones,

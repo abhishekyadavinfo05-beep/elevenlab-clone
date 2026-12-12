@@ -313,6 +313,9 @@ Respond strictly as valid JSON with keys:
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/api/tts/synthesize" && request.method === "POST") {
+      return jsonResponse({ fallback: true }, 200);
+    }
     const aiRes = await handleAiDirectorRequest(request, url, env);
     if (aiRes) {
       return aiRes;

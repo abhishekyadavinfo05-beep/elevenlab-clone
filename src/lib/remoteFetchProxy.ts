@@ -143,6 +143,24 @@ export function installGlobalFetchProxy(): void {
       return origFetch(input, init);
     }
 
+    const isLargeOnnx = rawUrl.split("?")[0].toLowerCase().endsWith(".onnx");
+    if (isLargeOnnx) {
+      try {
+        const directRes = await origFetch(input, init);
+        if (directRes.ok) return directRes;
+      } catch {
+        // Fall through to mirror / edge proxy
+      }
+      for (const mirrorUrl of getDirectCdnMirrors(rawUrl)) {
+        try {
+          const mirrorRes = await cloneRequestForUrl(origFetch, input, init, mirrorUrl);
+          if (mirrorRes.ok) return mirrorRes;
+        } catch {
+          // Try next mirror
+        }
+      }
+    }
+
     const useProxy = await ensureEdgeProxyAvailable();
     if (useProxy) {
       try {

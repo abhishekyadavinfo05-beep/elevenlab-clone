@@ -74,6 +74,85 @@ const ALLOWED_MUAPI_LIPSYNC_MODELS = new Set([
   'creatify-aurora',
 ]);
 
+const ALLOWED_KOKORO_VOICES = new Set([
+  'af_heart', 'af_alloy', 'af_aoede', 'af_bella', 'af_jessica', 'af_kore',
+  'af_nicole', 'af_nova', 'af_river', 'af_sarah', 'af_sky',
+  'am_adam', 'am_echo', 'am_eric', 'am_fenrir', 'am_liam', 'am_michael',
+  'am_onyx', 'am_puck', 'am_santa',
+  'bf_alice', 'bf_emma', 'bf_isabella', 'bf_lily',
+  'bm_daniel', 'bm_fable', 'bm_george', 'bm_lewis',
+]);
+
+type ServerKokoroInstance = {
+  generate: (
+    text: string,
+    opts?: { voice?: string; speed?: number },
+  ) => Promise<{ audio: Float32Array; sampling_rate?: number }>;
+};
+
+let serverTtsPromise: Promise<ServerKokoroInstance> | null = null;
+let serverSynthQueue: Promise<void> = Promise.resolve();
+
+async function getServerKokoroTts(): Promise<ServerKokoroInstance> {
+  if (!serverTtsPromise) {
+    serverTtsPromise = (async () => {
+      const { KokoroTTS } = await import('kokoro-js');
+      return (await KokoroTTS.from_pretrained(
+        'onnx-community/Kokoro-82M-v1.0-ONNX',
+        { dtype: 'q8' },
+      )) as unknown as ServerKokoroInstance;
+    })().catch((err) => {
+      serverTtsPromise = null;
+      throw err;
+    });
+  }
+  return serverTtsPromise;
+}
+
+function encodeFloat32ToWavBuffer(samples: Float32Array, sampleRate: number): Buffer {
+  const numSamples = samples.length;
+  const buf = Buffer.alloc(44 + numSamples * 2);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + numSamples * 2, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(numSamples * 2, 40);
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    buf.writeInt16LE(Math.round(s < 0 ? s * 0x8000 : s * 0x7fff), 44 + i * 2);
+  }
+  return buf;
+}
+
+function concatServerSegments(
+  segments: Float32Array[],
+  sampleRate: number,
+  gapMs = 150,
+): Float32Array {
+  if (segments.length === 0) return new Float32Array(0);
+  if (segments.length === 1) return segments[0];
+  const gapSamples = Math.round((sampleRate * gapMs) / 1000);
+  const totalLen =
+    segments.reduce((acc, s) => acc + s.length, 0) +
+    gapSamples * (segments.length - 1);
+  const out = new Float32Array(totalLen);
+  let offset = 0;
+  for (let i = 0; i < segments.length; i++) {
+    out.set(segments[i], offset);
+    offset += segments[i].length;
+    if (i < segments.length - 1) offset += gapSamples;
+  }
+  return out;
+}
+
 function isSafeHttpsUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string' || !raw.trim()) return false;
   try {
@@ -329,6 +408,87 @@ Respond strictly as valid JSON with keys:
   }
 }
 
+async function handleDevTtsRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  const parsed = new URL(req.url || '/', 'http://localhost');
+  if (parsed.pathname !== '/api/tts/synthesize' || req.method !== 'POST') {
+    return false;
+  }
+
+  try {
+    const raw = await readNodeBody(req, 64 * 1024);
+    const body = JSON.parse(raw.toString('utf8')) as {
+      chunks?: unknown;
+      text?: unknown;
+      voiceId?: unknown;
+      speed?: unknown;
+    };
+
+    const rawVoice = typeof body.voiceId === 'string' ? body.voiceId.trim() : '';
+    if (!ALLOWED_KOKORO_VOICES.has(rawVoice)) {
+      sendJson(res, 400, { error: 'Unsupported voiceId.' });
+      return true;
+    }
+
+    const speed =
+      typeof body.speed === 'number' && Number.isFinite(body.speed)
+        ? Math.max(0.7, Math.min(1.4, body.speed))
+        : 1.0;
+
+    let chunks: string[] = [];
+    if (Array.isArray(body.chunks)) {
+      chunks = body.chunks
+        .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        .map((c) => c.trim().slice(0, 320))
+        .slice(0, 40);
+    } else if (typeof body.text === 'string' && body.text.trim()) {
+      chunks = [body.text.trim().slice(0, 500)];
+    }
+
+    if (chunks.length === 0) {
+      sendJson(res, 400, { error: 'Please provide text to synthesize.' });
+      return true;
+    }
+
+    const synthResult = await new Promise<{ audioBase64: string; sampleRate: number }>(
+      (resolve, reject) => {
+        serverSynthQueue = serverSynthQueue
+          .then(async () => {
+            const tts = await getServerKokoroTts();
+            const segments: Float32Array[] = [];
+            let sampleRate = 24000;
+            for (const chunk of chunks) {
+              const out = await tts.generate(chunk, {
+                voice: rawVoice,
+                speed,
+              });
+              sampleRate = out.sampling_rate || 24000;
+              segments.push(out.audio);
+            }
+            const merged = concatServerSegments(segments, sampleRate, 150);
+            const wavBuf = encodeFloat32ToWavBuffer(merged, sampleRate);
+            resolve({
+              audioBase64: wavBuf.toString('base64'),
+              sampleRate,
+            });
+          })
+          .catch(reject);
+      },
+    );
+
+    sendJson(res, 200, synthResult);
+    return true;
+  } catch (err) {
+    sendJson(res, 200, {
+      fallback: true,
+      error: err instanceof Error ? err.message : 'Server TTS unavailable',
+    });
+    return true;
+  }
+}
+
 function attachDevEdgeProxy(middlewares: {
   use: (
     handler: (
@@ -340,6 +500,9 @@ function attachDevEdgeProxy(middlewares: {
 }) {
   middlewares.use(async (req, res, next) => {
     const reqUrl = req.url || '';
+    if (await handleDevTtsRoute(req, res)) {
+      return;
+    }
     if (await handleDevAiDirectorRoute(req, res)) {
       return;
     }
@@ -455,6 +618,11 @@ function attachDevEdgeProxy(middlewares: {
       }
     }
   });
+
+  // Non-blocking background warm-up so the very first new-tab TTS request returns in ~1-3s
+  setTimeout(() => {
+    getServerKokoroTts().catch(() => {});
+  }, 1500);
 }
 
 function devEdgeProxyPlugin(): Plugin {
@@ -498,6 +666,9 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(ROOT_DIR, '.'),
       },
+    },
+    worker: {
+      format: 'es' as const,
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
